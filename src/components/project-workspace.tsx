@@ -31,27 +31,20 @@ import type {
 
 import styles from "./project-workspace.module.css";
 
-type SupabaseProjectWorkspaceProps = {
-  mode: "supabase";
-  workspace: ProjectWorkspaceData;
-};
-
-type LocalProjectWorkspaceProps = {
-  mode: "local";
-  projectId: string;
-};
-
+type SupabaseProjectWorkspaceProps = { mode: "supabase"; workspace: ProjectWorkspaceData };
+type LocalProjectWorkspaceProps = { mode: "local"; projectId: string };
 type ProjectWorkspaceProps = SupabaseProjectWorkspaceProps | LocalProjectWorkspaceProps;
+type DraftRow = { id: string; fields: RecipientFields };
+type FieldEditorState =
+  | { mode: "create"; value: string }
+  | { mode: "rename"; column: string; value: string };
 
-type DraftRow = {
-  id: string;
-  fields: RecipientFields;
-};
+const TOKEN_SPLIT_PATTERN = /({{\s*[a-zA-Z0-9_.-]+\s*}})/g;
+const TOKEN_SEGMENT_PATTERN = /^{{\s*[a-zA-Z0-9_.-]+\s*}}$/;
+const FIELD_NAME_PATTERN = /^[a-zA-Z0-9_.-]+$/;
 
 function sleep(ms: number) {
-  return new Promise((resolve) => {
-    window.setTimeout(resolve, ms);
-  });
+  return new Promise((resolve) => window.setTimeout(resolve, ms));
 }
 
 function clamp(value: number, min: number, max: number) {
@@ -59,20 +52,85 @@ function clamp(value: number, min: number, max: number) {
 }
 
 function createDraftRow(columns: string[], source?: RecipientFields): DraftRow {
-  return {
-    id: `draft-${crypto.randomUUID()}`,
-    fields: buildFieldMap(columns, source),
-  };
+  return { id: `draft-${crypto.randomUUID()}`, fields: buildFieldMap(columns, source) };
 }
 
 function rowHasValues(fields: RecipientFields, columns: string[]) {
   return columns.some((column) => (fields[column] ?? "").trim().length > 0);
 }
 
+function syncDraftRows(rows: DraftRow[], columns: string[]) {
+  return rows.map((row) => ({
+    ...row,
+    fields: buildFieldMap(columns, row.fields),
+  }));
+}
+
+function syncRecipients(rows: RecipientView[], columns: string[]) {
+  return rows.map((row) => {
+    const fields = buildFieldMap(columns, row.fields);
+
+    return {
+      ...row,
+      email: fields.email,
+      fields,
+    };
+  });
+}
+
+function normalizeFieldName(value: string) {
+  return value.trim().toLowerCase().replace(/\s+/g, "_").replace(/[^a-z0-9_.-]/g, "");
+}
+
+function escapeRegExp(value: string) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function replaceTemplateField(template: string, from: string, to: string) {
+  return template.replace(new RegExp(`{{\\s*${escapeRegExp(from)}\\s*}}`, "g"), `{{${to}}}`);
+}
+
+function renderHighlightedTemplate(
+  value: string,
+  styles: {
+    plain: string;
+    token: string;
+  },
+) {
+  const content = value.length > 0 ? value : " ";
+
+  return content.split(TOKEN_SPLIT_PATTERN).map((segment, index) => (
+    <span
+      className={TOKEN_SEGMENT_PATTERN.test(segment) ? styles.token : styles.plain}
+      key={`${segment}-${index}`}
+    >
+      {segment}
+    </span>
+  ));
+}
+
+function summarizeIssues(issues: string[]) {
+  if (issues.length === 0) {
+    return null;
+  }
+
+  const missingCount = issues.filter((issue) => issue.startsWith("Missing ")).length;
+  const otherIssue = issues.find((issue) => !issue.startsWith("Missing "));
+
+  if (otherIssue && missingCount > 0) {
+    return `${otherIssue}, ${missingCount} missing`;
+  }
+
+  if (otherIssue) {
+    return otherIssue;
+  }
+
+  return `${missingCount} missing`;
+}
+
 export function ProjectWorkspace(props: ProjectWorkspaceProps) {
   const localMode = props.mode === "local";
   const supabase = localMode ? null : createClient();
-
   const localProjectId = localMode ? props.projectId : "";
   const hydrated = useSyncExternalStore(subscribeLocalStore, () => true, () => false);
   const localStoreSnapshot = useSyncExternalStore(
@@ -96,8 +154,9 @@ export function ProjectWorkspace(props: ProjectWorkspaceProps) {
     "idle",
   );
   const [senderOpen, setSenderOpen] = useState(false);
-  const [paneRatio, setPaneRatio] = useState(36);
+  const [paneRatio, setPaneRatio] = useState(56);
   const [draftRows, setDraftRows] = useState<DraftRow[]>(() => [createDraftRow(["email"])]);
+  const [fieldEditor, setFieldEditor] = useState<FieldEditorState | null>(null);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
 
   const workspace = localMode ? localWorkspace : props.workspace;
@@ -107,18 +166,16 @@ export function ProjectWorkspace(props: ProjectWorkspaceProps) {
 
   const columnSchema = useMemo(() => {
     if (!project) {
-      return {
-        ordered: ["email"],
-        active: ["email"],
-        stale: [],
-      };
+      return { ordered: ["email"], active: ["email"], stale: [] };
     }
 
     return buildColumnSchema(project.subject, project.body, project.columns);
   }, [project]);
+
   const orderedColumns = columnSchema.ordered;
   const activeTokens = columnSchema.active.filter((column) => column !== "email");
   const staleColumns = new Set(columnSchema.stale);
+  const activeTokenSet = new Set(activeTokens);
   const projectKey = project?.id ?? "relay";
 
   const pageRef = useRef<HTMLElement | null>(null);
@@ -132,22 +189,18 @@ export function ProjectWorkspace(props: ProjectWorkspaceProps) {
     if (typeof window === "undefined" || !projectKey || projectKey === "relay") {
       return;
     }
-
     if (loadedPaneKeyRef.current === projectKey) {
       return;
     }
 
-    const stored = Number(window.localStorage.getItem(`relay.pane.${projectKey}`));
+    const stored = Number(window.localStorage.getItem(`relay.pane.v2.${projectKey}`));
     if (Number.isFinite(stored)) {
-      const nextRatio = clamp(stored, 28, 58);
+      const nextRatio = clamp(stored, 46, 68);
       const frame = window.requestAnimationFrame(() => {
         setPaneRatio((current) => (current === nextRatio ? current : nextRatio));
         loadedPaneKeyRef.current = projectKey;
       });
-
-      return () => {
-        window.cancelAnimationFrame(frame);
-      };
+      return () => window.cancelAnimationFrame(frame);
     }
 
     loadedPaneKeyRef.current = projectKey;
@@ -157,8 +210,7 @@ export function ProjectWorkspace(props: ProjectWorkspaceProps) {
     if (typeof window === "undefined" || !projectKey || projectKey === "relay") {
       return;
     }
-
-    window.localStorage.setItem(`relay.pane.${projectKey}`, String(paneRatio));
+    window.localStorage.setItem(`relay.pane.v2.${projectKey}`, String(paneRatio));
   }, [paneRatio, projectKey]);
 
   useEffect(() => {
@@ -166,10 +218,9 @@ export function ProjectWorkspace(props: ProjectWorkspaceProps) {
       if (!draggingRef.current || !pageRef.current) {
         return;
       }
-
       const rect = pageRef.current.getBoundingClientRect();
       const next = ((event.clientX - rect.left) / rect.width) * 100;
-      setPaneRatio(clamp(next, 28, 58));
+      setPaneRatio(clamp(next, 46, 68));
     }
 
     function handlePointerUp() {
@@ -178,7 +229,6 @@ export function ProjectWorkspace(props: ProjectWorkspaceProps) {
 
     window.addEventListener("pointermove", handlePointerMove);
     window.addEventListener("pointerup", handlePointerUp);
-
     return () => {
       window.removeEventListener("pointermove", handlePointerMove);
       window.removeEventListener("pointerup", handlePointerUp);
@@ -189,12 +239,10 @@ export function ProjectWorkspace(props: ProjectWorkspaceProps) {
     if (!shouldSnapBottomRef.current || !sheetViewportRef.current) {
       return;
     }
-
     window.requestAnimationFrame(() => {
       if (!sheetViewportRef.current) {
         return;
       }
-
       sheetViewportRef.current.scrollTop = sheetViewportRef.current.scrollHeight;
       shouldSnapBottomRef.current = false;
     });
@@ -213,7 +261,7 @@ export function ProjectWorkspace(props: ProjectWorkspaceProps) {
       <main className={styles.shell}>
         <section className={styles.emptyState}>
           <p>Project not found.</p>
-          <Link className={styles.ghostButton} href="/projects">
+          <Link className={styles.navButton} href="/projects">
             Projects
           </Link>
         </section>
@@ -221,10 +269,7 @@ export function ProjectWorkspace(props: ProjectWorkspaceProps) {
     );
   }
 
-  const activeProject: ProjectRecord = {
-    ...project,
-    columns: orderedColumns,
-  };
+  const activeProject: ProjectRecord = { ...project, columns: orderedColumns };
   const activeWorkspace = workspace;
   const sortedRows = sortRecipients(recipients);
   const sentRows = sortedRows.filter((row) => row.status === "sent");
@@ -245,8 +290,6 @@ export function ProjectWorkspace(props: ProjectWorkspaceProps) {
     activeWorkspace.plan === "free"
       ? Math.max(0, FREE_EMAIL_LIMIT_PER_PROJECT - sentCount)
       : Number.POSITIVE_INFINITY;
-  const remainingFreeLabel =
-    activeWorkspace.plan === "free" ? String(remainingFree) : "Unlimited";
 
   function saveLocalSnapshot(
     nextProject: ProjectRecord | null,
@@ -275,12 +318,11 @@ export function ProjectWorkspace(props: ProjectWorkspaceProps) {
       ...nextProject,
       columns: buildColumnSchema(nextProject.subject, nextProject.body, nextProject.columns).ordered,
     };
-
+    setDraftRows((current) => syncDraftRows(current, syncedProject.columns));
     if (localMode) {
       saveLocalSnapshot(syncedProject, recipients, senderEmail);
       return;
     }
-
     setSupabaseProject(syncedProject);
   }
 
@@ -289,7 +331,6 @@ export function ProjectWorkspace(props: ProjectWorkspaceProps) {
       saveLocalSnapshot(activeProject, nextRecipients, senderEmail);
       return;
     }
-
     setSupabaseRecipients(nextRecipients);
   }
 
@@ -308,14 +349,21 @@ export function ProjectWorkspace(props: ProjectWorkspaceProps) {
     };
   }
 
-  async function persistProject(nextProject = activeProject, nextSenderEmail = senderEmail) {
+  async function persistProject(
+    nextProject = activeProject,
+    nextSenderEmail = senderEmail,
+    nextRecipients = recipients,
+  ) {
     const syncedProject = {
       ...nextProject,
       columns: buildColumnSchema(nextProject.subject, nextProject.body, nextProject.columns).ordered,
     };
+    const syncedRecipients = syncRecipients(nextRecipients, syncedProject.columns);
+    const shouldPersistRecipients = nextRecipients !== recipients;
 
     if (localMode) {
-      saveLocalSnapshot(syncedProject, recipients, nextSenderEmail);
+      saveLocalSnapshot(syncedProject, syncedRecipients, nextSenderEmail);
+      setDraftRows((current) => syncDraftRows(current, syncedProject.columns));
       setStatus("Saved");
       return true;
     }
@@ -325,7 +373,6 @@ export function ProjectWorkspace(props: ProjectWorkspaceProps) {
     }
 
     setBusy("saving");
-
     const { error } = await supabase
       .from("projects")
       .update({
@@ -338,7 +385,6 @@ export function ProjectWorkspace(props: ProjectWorkspaceProps) {
         min_gap_seconds: syncedProject.min_gap_seconds,
       })
       .eq("id", syncedProject.id);
-
     setBusy("idle");
 
     if (error) {
@@ -346,9 +392,176 @@ export function ProjectWorkspace(props: ProjectWorkspaceProps) {
       return false;
     }
 
+    if (shouldPersistRecipients && syncedRecipients.length > 0) {
+      const { error: recipientError } = await supabase.from("project_recipients").upsert(
+        syncedRecipients.map((row) => ({
+          id: row.id,
+          project_id: row.project_id,
+          email: row.email,
+          fields: row.fields,
+          status: row.status,
+          error: row.error,
+          message_id: row.message_id,
+          sent_at: row.sent_at,
+        })),
+        { onConflict: "id" },
+      );
+
+      if (recipientError) {
+        setStatus("Save failed");
+        return false;
+      }
+    }
+
     setSupabaseProject(syncedProject);
+    if (shouldPersistRecipients) {
+      setSupabaseRecipients(syncedRecipients);
+    }
+    setDraftRows((current) => syncDraftRows(current, syncedProject.columns));
     setStatus("Saved");
     return true;
+  }
+
+  async function commitWorkspaceShape(
+    nextProject: ProjectRecord,
+    nextRecipients = recipients,
+    nextDraftState = draftRows,
+  ) {
+    const syncedProject = {
+      ...nextProject,
+      columns: buildColumnSchema(nextProject.subject, nextProject.body, nextProject.columns).ordered,
+    };
+    const syncedRecipients = syncRecipients(nextRecipients, syncedProject.columns);
+    const syncedDraftRows = syncDraftRows(nextDraftState, syncedProject.columns);
+
+    if (!localMode) {
+      setSupabaseProject(syncedProject);
+      setSupabaseRecipients(syncedRecipients);
+      setDraftRows(syncedDraftRows);
+    }
+
+    const saved = await persistProject(syncedProject, senderEmail, syncedRecipients);
+    if (!saved && !localMode) {
+      setSupabaseProject(project);
+      setSupabaseRecipients(recipients);
+      setDraftRows(draftRows);
+    }
+
+    if (saved) {
+      setDraftRows(syncedDraftRows);
+    }
+
+    return saved;
+  }
+
+  async function saveFieldEditor() {
+    if (!fieldEditor) {
+      return;
+    }
+
+    const nextName = normalizeFieldName(fieldEditor.value);
+    const currentName = fieldEditor.mode === "rename" ? fieldEditor.column : null;
+
+    if (!nextName || !FIELD_NAME_PATTERN.test(nextName)) {
+      setStatus("Bad field");
+      return;
+    }
+
+    if (currentName && nextName === currentName) {
+      setFieldEditor(null);
+      return;
+    }
+
+    if (orderedColumns.some((column) => column === nextName && column !== currentName)) {
+      setStatus("Field exists");
+      return;
+    }
+
+    if (fieldEditor.mode === "create") {
+      const saved = await commitWorkspaceShape(
+        {
+          ...activeProject,
+          columns: [...activeProject.columns, nextName],
+        },
+        recipients,
+        draftRows,
+      );
+
+      if (saved) {
+        setFieldEditor(null);
+      }
+      return;
+    }
+
+    const nextColumns = activeProject.columns.map((column) =>
+      column === fieldEditor.column ? nextName : column,
+    );
+    const nextProject = {
+      ...activeProject,
+      subject: replaceTemplateField(activeProject.subject, fieldEditor.column, nextName),
+      body: replaceTemplateField(activeProject.body, fieldEditor.column, nextName),
+      columns: nextColumns,
+    };
+    const nextRecipients = recipients.map((row) => {
+      const fields = { ...row.fields, [nextName]: row.fields[fieldEditor.column] ?? "" };
+      delete fields[fieldEditor.column];
+
+      return {
+        ...row,
+        fields,
+        updated_at: new Date().toISOString(),
+      };
+    });
+    const nextDraftState = draftRows.map((row) => {
+      const fields = { ...row.fields, [nextName]: row.fields[fieldEditor.column] ?? "" };
+      delete fields[fieldEditor.column];
+
+      return {
+        ...row,
+        fields,
+      };
+    });
+
+    const saved = await commitWorkspaceShape(nextProject, nextRecipients, nextDraftState);
+    if (saved) {
+      setFieldEditor(null);
+    }
+  }
+
+  async function removeField(column: string) {
+    if (column === "email" || activeTokenSet.has(column)) {
+      return;
+    }
+
+    const nextProject = {
+      ...activeProject,
+      columns: activeProject.columns.filter((entry) => entry !== column),
+    };
+    const nextRecipients = recipients.map((row) => {
+      const fields = { ...row.fields };
+      delete fields[column];
+
+      return {
+        ...row,
+        fields,
+        updated_at: new Date().toISOString(),
+      };
+    });
+    const nextDraftState = draftRows.map((row) => {
+      const fields = { ...row.fields };
+      delete fields[column];
+
+      return {
+        ...row,
+        fields,
+      };
+    });
+
+    if (await commitWorkspaceShape(nextProject, nextRecipients, nextDraftState)) {
+      setFieldEditor((current) =>
+        current?.mode === "rename" && current.column === column ? null : current,
+      );
+    }
   }
 
   async function deleteRecipient(recipientId: string) {
@@ -366,14 +579,11 @@ export function ProjectWorkspace(props: ProjectWorkspaceProps) {
     }
 
     setSupabaseRecipients(nextRecipients);
-
     const { error } = await supabase.from("project_recipients").delete().eq("id", recipientId);
-
     if (error) {
       setStatus("Row failed");
       return;
     }
-
     setStatus("Row cleared");
   }
 
@@ -383,10 +593,7 @@ export function ProjectWorkspace(props: ProjectWorkspaceProps) {
         return row;
       }
 
-      const fields = buildFieldMap(orderedColumns, {
-        ...row.fields,
-        [column]: value,
-      });
+      const fields = buildFieldMap(orderedColumns, { ...row.fields, [column]: value });
       const nextStatus = row.status === "sent" ? row.status : ("pending" as const);
 
       return {
@@ -409,14 +616,12 @@ export function ProjectWorkspace(props: ProjectWorkspaceProps) {
     if (!row) {
       return;
     }
-
     if (row.status !== "sent" && !rowHasValues(row.fields, orderedColumns)) {
       await deleteRecipient(recipientId);
       return;
     }
 
     const nextFields = buildFieldMap(orderedColumns, row.fields);
-
     if (localMode) {
       saveLocalSnapshot(activeProject, recipients, senderEmail);
       setStatus("Saved");
@@ -459,13 +664,10 @@ export function ProjectWorkspace(props: ProjectWorkspaceProps) {
         const before = rowHasValues(row.fields, orderedColumns);
         const draft = {
           ...row,
-          fields: buildFieldMap(orderedColumns, {
-            ...row.fields,
-            [column]: value,
-          }),
+          fields: buildFieldMap(orderedColumns, { ...row.fields, [column]: value }),
         };
-
         const after = rowHasValues(draft.fields, orderedColumns);
+
         if (!before && after && index === current.length - 1) {
           appended = true;
         }
@@ -543,13 +745,7 @@ export function ProjectWorkspace(props: ProjectWorkspaceProps) {
       return;
     }
 
-    setSupabaseRecipients([
-      ...recipients,
-      {
-        ...data,
-        fields: nextFields,
-      },
-    ]);
+    setSupabaseRecipients([...recipients, { ...data, fields: nextFields }]);
     setDraftRows((current) => {
       const filtered = current.filter((row) => row.id !== draftId);
       return filtered.length > 0 ? filtered : [createDraftRow(orderedColumns)];
@@ -564,7 +760,6 @@ export function ProjectWorkspace(props: ProjectWorkspaceProps) {
     }
 
     setBusy("pasting");
-
     let text = "";
 
     try {
@@ -582,7 +777,16 @@ export function ProjectWorkspace(props: ProjectWorkspaceProps) {
       return;
     }
 
-    const rows = parsed.rows.map((row) => buildFieldMap(orderedColumns, row.fields));
+    const nextColumns = buildColumnSchema(
+      activeProject.subject,
+      activeProject.body,
+      [...activeProject.columns, ...parsed.columns],
+    ).ordered;
+    const nextProject = {
+      ...activeProject,
+      columns: nextColumns,
+    };
+    const rows = parsed.rows.map((row) => buildFieldMap(nextColumns, row.fields));
     const now = new Date().toISOString();
 
     if (localMode) {
@@ -599,7 +803,8 @@ export function ProjectWorkspace(props: ProjectWorkspaceProps) {
         updated_at: now,
       }));
 
-      saveLocalSnapshot(activeProject, [...recipients, ...nextRows], senderEmail);
+      saveLocalSnapshot(nextProject, [...recipients, ...nextRows], senderEmail);
+      setDraftRows((current) => syncDraftRows(current, nextColumns));
       shouldSnapBottomRef.current = true;
       setBusy("idle");
       setStatus(`Pasted ${rows.length}`);
@@ -610,6 +815,14 @@ export function ProjectWorkspace(props: ProjectWorkspaceProps) {
       setBusy("idle");
       return;
     }
+
+    const saved = await persistProject(nextProject, senderEmail);
+    if (!saved) {
+      setBusy("idle");
+      return;
+    }
+
+    setBusy("pasting");
 
     const { data, error } = await supabase
       .from("project_recipients")
@@ -634,7 +847,7 @@ export function ProjectWorkspace(props: ProjectWorkspaceProps) {
       ...recipients,
       ...((data ?? []).map((row) => ({
         ...row,
-        fields: buildFieldMap(orderedColumns, row.fields as Record<string, string>),
+        fields: buildFieldMap(nextColumns, row.fields as Record<string, string>),
       })) as RecipientView[]),
     ]);
     shouldSnapBottomRef.current = true;
@@ -646,7 +859,6 @@ export function ProjectWorkspace(props: ProjectWorkspaceProps) {
       setStatus("Add Gmail");
       return;
     }
-
     if (!hasPassword) {
       setStatus("Add password");
       return;
@@ -656,13 +868,8 @@ export function ProjectWorkspace(props: ProjectWorkspaceProps) {
 
     const response = await fetch("/api/send/test", {
       method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        draft: buildDraft(),
-        testRecipient: senderEmail,
-      }),
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ draft: buildDraft(), testRecipient: senderEmail }),
     });
 
     const result = (await response.json()) as SendTestResponse;
@@ -676,13 +883,11 @@ export function ProjectWorkspace(props: ProjectWorkspaceProps) {
       setSenderOpen(true);
       return;
     }
-
     if (!hasPassword) {
       setStatus("Add password");
       setSenderOpen(true);
       return;
     }
-
     if (!hasTemplate) {
       setStatus("Add template");
       return;
@@ -695,7 +900,6 @@ export function ProjectWorkspace(props: ProjectWorkspaceProps) {
 
     const candidates =
       mode === "selected" ? pendingRows.filter((row) => selectedIds.includes(row.id)) : pendingRows;
-
     if (candidates.length === 0) {
       setStatus(mode === "selected" ? "Pick rows" : "No rows");
       return;
@@ -733,9 +937,7 @@ export function ProjectWorkspace(props: ProjectWorkspaceProps) {
 
       const response = await fetch("/api/send/step", {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           projectId: activeProject.id,
           recipientId: row.id,
@@ -784,7 +986,6 @@ export function ProjectWorkspace(props: ProjectWorkspaceProps) {
       if (result.fatal) {
         break;
       }
-
       if (index < queue.length - 1) {
         await sleep(activeProject.min_gap_seconds * 1000);
       }
@@ -811,44 +1012,35 @@ export function ProjectWorkspace(props: ProjectWorkspaceProps) {
   return (
     <main className={styles.shell}>
       <header className={styles.topbar}>
-        <div className={styles.projectMeta}>
-          <p className={styles.kicker}>Relay workspace</p>
-          <div className={styles.titleRow}>
+        <div className={styles.navBlock}>
+          <Link className={styles.navButton} href="/projects">
+            Projects
+          </Link>
+          <div className={styles.projectMeta}>
             <strong>{activeProject.name}</strong>
-            <span className={styles.planPill}>
-              {activeWorkspace.plan === "free" ? "Free" : "Pay as you go"}
-            </span>
+            {status !== "Ready" && status !== "Saved" ? (
+              <div className={styles.metaRow}>
+                <span>{status}</span>
+              </div>
+            ) : null}
           </div>
-          <div className={styles.metaRow}>
-            <span>{localMode ? "Local mode" : senderEmail || "Google connected"}</span>
-            <span>Status: {status}</span>
-          </div>
-          <p className={styles.workspaceCopy}>
-            Write the email, clean the list, and send only when it actually looks right.
-          </p>
         </div>
 
         <div className={styles.topActions}>
           <button
-            className={styles.ghostButton}
+            className={styles.secondaryButton}
             type="button"
             onClick={() => setSenderOpen((current) => !current)}
           >
             Gmail
           </button>
-          <Link className={styles.ghostButton} href="/projects">
-            Projects
-          </Link>
         </div>
       </header>
 
       {senderOpen ? (
         <section className={styles.senderSheet}>
           <div className={styles.senderHead}>
-            <div>
-              <p>Gmail sender</p>
-              <span className={styles.sheetSubcopy}>Set the identity and password used for sends.</span>
-            </div>
+            <p className={styles.sheetLabel}>Gmail</p>
             <button
               aria-label="Close sender panel"
               className={styles.closeButton}
@@ -898,7 +1090,7 @@ export function ProjectWorkspace(props: ProjectWorkspaceProps) {
               Test
             </button>
             <button
-              className={styles.ghostButton}
+              className={styles.secondaryButton}
               disabled={busy !== "idle"}
               type="button"
               onClick={() => setSenderOpen(false)}
@@ -915,27 +1107,8 @@ export function ProjectWorkspace(props: ProjectWorkspaceProps) {
         style={{ "--left-pane": `${paneRatio}%` } as React.CSSProperties}
       >
         <aside className={styles.templatePane}>
-          <div className={styles.templateHead}>
-            <div>
-              <p className={styles.paneLabel}>Template</p>
-              <h2 className={styles.paneTitle}>write the note before you let the rows take over.</h2>
-              <p className={styles.sheetSubcopy}>
-                Tokens below are inferred from your subject, body, and current columns.
-              </p>
-              <div className={styles.tokenRow}>
-                <span className={styles.tokenChip}>email</span>
-                {activeTokens.map((token) => (
-                  <span className={styles.tokenChip} key={token}>
-                    {token}
-                  </span>
-                ))}
-                {columnSchema.stale.map((token) => (
-                  <span className={styles.tokenChipMuted} key={token}>
-                    {token}
-                  </span>
-                ))}
-              </div>
-            </div>
+          <div className={styles.paneHead}>
+            <div />
             <button
               className={styles.secondaryButton}
               disabled={busy !== "idle"}
@@ -948,68 +1121,55 @@ export function ProjectWorkspace(props: ProjectWorkspaceProps) {
 
           <label className={styles.field}>
             <span>Subject</span>
-            <input
-              className={styles.input}
-              placeholder="Quick note for {{first_name}}"
-              value={activeProject.subject}
-              onBlur={() => {
-                void persistProject(activeProject, senderEmail);
-              }}
-              onChange={(event) => {
-                updateProject({
-                  ...activeProject,
-                  subject: event.target.value,
-                  columns: buildColumnSchema(
-                    event.target.value,
-                    activeProject.body,
-                    activeProject.columns,
-                  ).ordered,
-                });
-              }}
-            />
+            <div className={styles.highlightFieldShell}>
+              <div aria-hidden className={`${styles.highlightOverlay} ${styles.singleLineOverlay}`}>
+                {renderHighlightedTemplate(activeProject.subject, {
+                  plain: styles.highlightPlain,
+                  token: styles.highlightToken,
+                })}
+              </div>
+              <input
+                className={styles.templateInput}
+                spellCheck={false}
+                value={activeProject.subject}
+                onBlur={() => {
+                  void persistProject(activeProject, senderEmail);
+                }}
+                onChange={(event) => {
+                  updateProject({
+                    ...activeProject,
+                    subject: event.target.value,
+                  });
+                }}
+              />
+            </div>
           </label>
 
           <label className={`${styles.field} ${styles.growField}`}>
             <span>Body</span>
-            <textarea
-              className={styles.templateBody}
-              placeholder={"Hi {{first_name}},\n\nWanted to reach out about...\n"}
-              value={activeProject.body}
-              onBlur={() => {
-                void persistProject(activeProject, senderEmail);
-              }}
-              onChange={(event) => {
-                updateProject({
-                  ...activeProject,
-                  body: event.target.value,
-                  columns: buildColumnSchema(
-                    activeProject.subject,
-                    event.target.value,
-                    activeProject.columns,
-                  ).ordered,
-                });
-              }}
-            />
+            <div className={`${styles.highlightFieldShell} ${styles.textareaShell}`}>
+              <div aria-hidden className={`${styles.highlightOverlay} ${styles.textareaOverlay}`}>
+                {renderHighlightedTemplate(activeProject.body, {
+                  plain: styles.highlightPlain,
+                  token: styles.highlightToken,
+                })}
+              </div>
+              <textarea
+                className={styles.templateBody}
+                spellCheck={false}
+                value={activeProject.body}
+                onBlur={() => {
+                  void persistProject(activeProject, senderEmail);
+                }}
+                onChange={(event) => {
+                  updateProject({
+                    ...activeProject,
+                    body: event.target.value,
+                  });
+                }}
+              />
+            </div>
           </label>
-
-          <div className={styles.summaryGrid}>
-            <div className={styles.summaryCard}>
-              <span>Pending rows</span>
-              <strong>{pendingRows.length}</strong>
-            </div>
-            <div className={styles.summaryCard}>
-              <span>Sent</span>
-              <strong>{sentCount}</strong>
-            </div>
-            <div className={styles.summaryCard}>
-              <span>Issues</span>
-              <strong>{issueCount}</strong>
-            </div>
-            <div className={styles.summaryCard}>
-              <span>Free remaining</span>
-              <strong>{remainingFreeLabel}</strong>
-            </div>
-          </div>
         </aside>
 
         <button
@@ -1022,65 +1182,147 @@ export function ProjectWorkspace(props: ProjectWorkspaceProps) {
         </button>
 
         <section className={styles.sheetPane}>
-          <div className={styles.sheetToolbar}>
-            <div className={styles.toolbarLead}>
-              <div>
-                <p className={styles.paneLabel}>Recipients</p>
-                <h2 className={styles.paneTitle}>read the room, then send.</h2>
-              </div>
-              <div className={styles.sheetSignals}>
-                <span className={hasTemplate ? styles.signalGood : styles.signalMuted}>Template</span>
-                <span className={hasSenderEmail && hasPassword ? styles.signalGood : styles.signalMuted}>
-                  Gmail
-                </span>
-                <span className={issueCount === 0 ? styles.signalGood : styles.signalWarn}>
-                  {issueCount === 0 ? "Ready" : `${issueCount} issues`}
-                </span>
+          <div className={styles.sheetTop}>
+            <div className={styles.sheetToolbar}>
+              <div className={styles.signalRow}>
+                <span className={styles.signalMuted}>{pendingRows.length} queued</span>
+                {selectedRows.length > 0 ? (
+                  <span className={styles.signalMuted}>{selectedRows.length} selected</span>
+                ) : null}
+                {issueCount > 0 ? (
+                  <span className={styles.signalWarn}>{issueCount} issues</span>
+                ) : null}
                 {activeWorkspace.plan === "free" ? (
                   <span className={styles.signalMuted}>{remainingFree} left</span>
                 ) : null}
               </div>
+
+              <div className={styles.toolbarActions}>
+                <button
+                  className={styles.secondaryButton}
+                  disabled={busy !== "idle"}
+                  type="button"
+                  onClick={() => void handlePasteRows()}
+                >
+                  Paste
+                </button>
+                <button
+                  className={styles.secondaryButton}
+                  disabled={
+                    busy !== "idle" ||
+                    !hasTemplate ||
+                    !hasPassword ||
+                    !hasSenderEmail ||
+                    selectedRows.length === 0
+                  }
+                  type="button"
+                  onClick={() => void handleSend("selected")}
+                >
+                  Send selected
+                </button>
+                <button
+                  className={styles.primaryButton}
+                  disabled={busy !== "idle" || !hasTemplate || !hasPassword || !hasSenderEmail}
+                  type="button"
+                  onClick={() => void handleSend("all")}
+                >
+                  Send all
+                </button>
+              </div>
             </div>
 
-            <div className={styles.toolbarActions}>
+            <div className={styles.fieldBar}>
+              <div className={styles.fieldPills}>
+                {orderedColumns.map((column) => (
+                  <button
+                    className={[
+                      styles.fieldPill,
+                      column === "email" ? styles.fieldPillLocked : "",
+                      activeTokenSet.has(column) ? styles.fieldPillActive : "",
+                      staleColumns.has(column) ? styles.fieldPillMuted : "",
+                      fieldEditor?.mode === "rename" && fieldEditor.column === column
+                        ? styles.fieldPillSelected
+                        : "",
+                    ]
+                      .filter(Boolean)
+                      .join(" ")}
+                    disabled={column === "email"}
+                    key={column}
+                    type="button"
+                    onClick={() => setFieldEditor({ mode: "rename", column, value: column })}
+                  >
+                    {column}
+                  </button>
+                ))}
+              </div>
+
               <button
                 className={styles.secondaryButton}
                 disabled={busy !== "idle"}
                 type="button"
-                onClick={() => void handlePasteRows()}
+                onClick={() => setFieldEditor({ mode: "create", value: "" })}
               >
-                Paste
-              </button>
-              <button
-                className={styles.primaryButton}
-                disabled={busy !== "idle" || !hasTemplate || !hasPassword || !hasSenderEmail}
-                type="button"
-                onClick={() => void handleSend("all")}
-              >
-                Send all
-              </button>
-              <button
-                className={styles.secondaryButton}
-                disabled={
-                  busy !== "idle" ||
-                  !hasTemplate ||
-                  !hasPassword ||
-                  !hasSenderEmail ||
-                  selectedRows.length === 0
-                }
-                type="button"
-                onClick={() => void handleSend("selected")}
-              >
-                Send selected
+                + field
               </button>
             </div>
+
+            {fieldEditor ? (
+              <form
+                className={styles.fieldEditor}
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  void saveFieldEditor();
+                }}
+              >
+                <input
+                  autoFocus
+                  className={styles.fieldEditorInput}
+                  placeholder="field_name"
+                  spellCheck={false}
+                  value={fieldEditor.value}
+                  onChange={(event) =>
+                    setFieldEditor((current) =>
+                      current ? { ...current, value: event.target.value } : current,
+                    )
+                  }
+                />
+
+                <button
+                  className={styles.secondaryButton}
+                  disabled={busy !== "idle"}
+                  type="submit"
+                >
+                  Save
+                </button>
+
+                {fieldEditor.mode === "rename" && !activeTokenSet.has(fieldEditor.column) ? (
+                  <button
+                    className={styles.secondaryButton}
+                    disabled={busy !== "idle"}
+                    type="button"
+                    onClick={() => void removeField(fieldEditor.column)}
+                  >
+                    Delete
+                  </button>
+                ) : null}
+
+                <button
+                  className={styles.secondaryButton}
+                  disabled={busy !== "idle"}
+                  type="button"
+                  onClick={() => setFieldEditor(null)}
+                >
+                  Cancel
+                </button>
+              </form>
+            ) : null}
           </div>
 
           <div className={styles.sheetViewport} ref={sheetViewportRef}>
             <table className={styles.table}>
               <thead>
                 <tr>
-              <th className={styles.checkboxCol}>
+                  <th className={styles.checkboxCol}>
                     <input
                       aria-label="Select all unsent rows"
                       checked={allChecked}
@@ -1093,7 +1335,12 @@ export function ProjectWorkspace(props: ProjectWorkspaceProps) {
                   <th>Status</th>
                   {orderedColumns.map((column) => (
                     <th
-                      className={staleColumns.has(column) ? styles.staleHeader : undefined}
+                      className={[
+                        staleColumns.has(column) ? styles.staleHeader : "",
+                        activeTokenSet.has(column) ? styles.activeHeader : "",
+                      ]
+                        .filter(Boolean)
+                        .join(" ")}
                       key={column}
                     >
                       {column}
@@ -1106,6 +1353,7 @@ export function ProjectWorkspace(props: ProjectWorkspaceProps) {
               <tbody>
                 {sentRows.map((row) => {
                   const issues = getRowIssues(row, activeTokens);
+                  const summary = summarizeIssues(issues);
 
                   return (
                     <tr className={styles.sentRow} key={row.id}>
@@ -1120,22 +1368,40 @@ export function ProjectWorkspace(props: ProjectWorkspaceProps) {
                       </td>
                       <td>
                         <div className={styles.statusCell}>
-                          <span className={styles.signalMuted}>sent</span>
-                          {issues.length > 0 ? <span className={styles.helper}>{issues.join(", ")}</span> : null}
+                          <span className={`${styles.statusBadge} ${styles.statusSent}`}>sent</span>
+                          {summary ? (
+                            <span className={styles.issueBadge} title={issues.join(", ")}>
+                              {summary}
+                            </span>
+                          ) : null}
                         </div>
                       </td>
-                      {orderedColumns.map((column) => (
-                        <td
-                          className={staleColumns.has(column) ? styles.staleCell : undefined}
-                          key={`${row.id}-${column}`}
-                        >
-                          <input
-                            className={styles.cellInput}
-                            disabled
-                            value={row.fields[column] ?? ""}
-                          />
-                        </td>
-                      ))}
+                      {orderedColumns.map((column) => {
+                        const activeColumn = activeTokenSet.has(column);
+
+                        return (
+                          <td
+                            className={[
+                              staleColumns.has(column) ? styles.staleCell : "",
+                              activeColumn ? styles.activeColumnCell : "",
+                            ]
+                              .filter(Boolean)
+                              .join(" ")}
+                            key={`${row.id}-${column}`}
+                          >
+                            <input
+                              className={[
+                                styles.cellInput,
+                                activeColumn ? styles.activeCellInput : "",
+                              ]
+                                .filter(Boolean)
+                                .join(" ")}
+                              disabled
+                              value={row.fields[column] ?? ""}
+                            />
+                          </td>
+                        );
+                      })}
                       <td>{formatShortTime(row.sent_at)}</td>
                     </tr>
                   );
@@ -1143,13 +1409,23 @@ export function ProjectWorkspace(props: ProjectWorkspaceProps) {
 
                 {pendingRows.map((row) => {
                   const issues = getRowIssues(row, activeTokens);
+                  const summary = summarizeIssues(issues);
+                  const selected = selectedIds.includes(row.id);
 
                   return (
-                    <tr className={row.status === "failed" ? styles.failedRow : undefined} key={row.id}>
+                    <tr
+                      className={[
+                        row.status === "failed" ? styles.failedRow : "",
+                        selected ? styles.selectedRow : "",
+                      ]
+                        .filter(Boolean)
+                        .join(" ")}
+                      key={row.id}
+                    >
                       <td className={styles.checkboxCol}>
                         <input
                           aria-label={`Select ${row.email}`}
-                          checked={selectedIds.includes(row.id)}
+                          checked={selected}
                           className={styles.checkbox}
                           type="checkbox"
                           onChange={(event) => toggleRecipient(row.id, event.target.checked)}
@@ -1158,33 +1434,63 @@ export function ProjectWorkspace(props: ProjectWorkspaceProps) {
                       <td>
                         <div className={styles.statusCell}>
                           <span
-                            className={
-                              row.status === "failed" ? styles.signalWarn : styles.signalMuted
-                            }
+                            className={[
+                              styles.statusBadge,
+                              row.status === "failed"
+                                ? styles.statusFailed
+                                : row.status === "sending"
+                                  ? styles.statusSending
+                                  : styles.statusPending,
+                            ].join(" ")}
                           >
                             {row.status}
                           </span>
-                          {issues.length > 0 ? <span className={styles.helper}>{issues.join(", ")}</span> : null}
-                          {row.error ? <span className={styles.helper}>{row.error}</span> : null}
+                          {summary ? (
+                            <span className={styles.issueBadge} title={issues.join(", ")}>
+                              {summary}
+                            </span>
+                          ) : null}
+                          {row.error ? (
+                            <span className={styles.issueBadge} title={row.error}>
+                              send failed
+                            </span>
+                          ) : null}
                         </div>
                       </td>
-                      {orderedColumns.map((column) => (
-                        <td
-                          className={staleColumns.has(column) ? styles.staleCell : undefined}
-                          key={`${row.id}-${column}`}
-                        >
-                          <input
-                            className={styles.cellInput}
-                            value={row.fields[column] ?? ""}
-                            onBlur={() => {
-                              void persistRecipient(row.id);
-                            }}
-                            onChange={(event) => {
-                              editRecipientField(row.id, column, event.target.value);
-                            }}
-                          />
-                        </td>
-                      ))}
+                      {orderedColumns.map((column) => {
+                        const activeColumn = activeTokenSet.has(column);
+                        const missingValue =
+                          activeColumn && (row.fields[column] ?? "").trim().length === 0;
+
+                        return (
+                          <td
+                            className={[
+                              staleColumns.has(column) ? styles.staleCell : "",
+                              activeColumn ? styles.activeColumnCell : "",
+                            ]
+                              .filter(Boolean)
+                              .join(" ")}
+                            key={`${row.id}-${column}`}
+                          >
+                            <input
+                              className={[
+                                styles.cellInput,
+                                activeColumn ? styles.activeCellInput : "",
+                                missingValue ? styles.missingCellInput : "",
+                              ]
+                                .filter(Boolean)
+                                .join(" ")}
+                              value={row.fields[column] ?? ""}
+                              onBlur={() => {
+                                void persistRecipient(row.id);
+                              }}
+                              onChange={(event) => {
+                                editRecipientField(row.id, column, event.target.value);
+                              }}
+                            />
+                          </td>
+                        );
+                      })}
                       <td>{formatShortTime(row.sent_at)}</td>
                     </tr>
                   );
@@ -1204,24 +1510,40 @@ export function ProjectWorkspace(props: ProjectWorkspaceProps) {
                     <td className={styles.checkboxCol} />
                     <td>
                       <div className={styles.statusCell}>
-                        <span className={styles.signalDraft}>{index === draftRows.length - 1 ? "new" : "draft"}</span>
+                        <span className={`${styles.statusBadge} ${styles.statusDraft}`}>
+                          {index === draftRows.length - 1 ? "new" : "draft"}
+                        </span>
                       </div>
                     </td>
-                    {orderedColumns.map((column) => (
-                      <td
-                        className={staleColumns.has(column) ? styles.staleCell : undefined}
-                        key={`${row.id}-${column}`}
-                      >
-                        <input
-                          className={styles.cellInput}
-                          placeholder={index === draftRows.length - 1 ? column : ""}
-                          value={row.fields[column] ?? ""}
-                          onChange={(event) => {
-                            extendDraftRow(row.id, column, event.target.value);
-                          }}
-                        />
-                      </td>
-                    ))}
+                    {orderedColumns.map((column) => {
+                      const activeColumn = activeTokenSet.has(column);
+
+                      return (
+                        <td
+                          className={[
+                            staleColumns.has(column) ? styles.staleCell : "",
+                            activeColumn ? styles.activeColumnCell : "",
+                          ]
+                            .filter(Boolean)
+                            .join(" ")}
+                          key={`${row.id}-${column}`}
+                        >
+                          <input
+                            className={[
+                              styles.cellInput,
+                              activeColumn ? styles.activeCellInput : "",
+                            ]
+                              .filter(Boolean)
+                              .join(" ")}
+                            placeholder={index === draftRows.length - 1 ? column : ""}
+                            value={row.fields[column] ?? ""}
+                            onChange={(event) => {
+                              extendDraftRow(row.id, column, event.target.value);
+                            }}
+                          />
+                        </td>
+                      );
+                    })}
                     <td />
                   </tr>
                 ))}

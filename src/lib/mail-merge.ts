@@ -48,27 +48,31 @@ export function buildColumnSchema(
   body: string,
   existingColumns: string[] = DEFAULT_COLUMNS,
 ): ColumnSchema {
-  const active = extractTokens(subject, body).filter((token) => token !== "email");
-  const seen = new Set<string>(["email"]);
-  const stale: string[] = [];
+  const active = extractTokens(subject, body).filter(
+    (token, index, tokens) => token !== "email" && tokens.indexOf(token) === index,
+  );
+  const ordered: string[] = [];
+  const seen = new Set<string>();
 
-  active.forEach((column) => {
-    seen.add(column);
-  });
-
-  existingColumns.forEach((column) => {
+  function addColumn(column: string) {
     if (!column || seen.has(column)) {
       return;
     }
 
-    stale.push(column);
+    ordered.push(column);
     seen.add(column);
-  });
+  }
+
+  addColumn("email");
+  existingColumns.forEach(addColumn);
+  active.forEach(addColumn);
+
+  const activeSet = new Set<string>(["email", ...active]);
 
   return {
-    ordered: ["email", ...active, ...stale],
+    ordered,
     active: ["email", ...active],
-    stale,
+    stale: ordered.filter((column) => !activeSet.has(column)),
   };
 }
 
