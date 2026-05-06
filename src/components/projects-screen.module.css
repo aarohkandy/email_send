@@ -1,0 +1,409 @@
+.shell {
+  min-height: 100dvh;
+  max-width: 1520px;
+  margin: 0 auto;
+  padding: 26px;
+  display: grid;
+  gap: 22px;
+}
+
+.topbar,
+.heroPanel,
+.panel,
+.projectCard,
+.emptyCard,
+.quotaCard,
+.heroStat {
+  position: relative;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  background: var(--paper);
+  box-shadow: var(--shadow-tight);
+  backdrop-filter: blur(16px);
+}
+
+.topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 18px 20px;
+  border-radius: 24px;
+}
+
+.brand {
+  display: flex;
+  align-items: end;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.brand strong,
+.title,
+.projectName,
+.heroTitle {
+  font-family: var(--font-display), sans-serif;
+}
+
+.brand strong {
+  display: block;
+  font-size: clamp(1.8rem, 4vw, 2.6rem);
+  line-height: 0.9;
+  letter-spacing: -0.07em;
+  text-transform: lowercase;
+}
+
+.topMeta,
+.planPills,
+.cardMeta,
+.sectionHead,
+.cardHead,
+.heroStats,
+.cardFooter {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.modePill,
+.userLabel,
+.eyebrow,
+.inlineStat,
+.countPill,
+.quotaLabel,
+.activePill,
+.mutedPill,
+.failedPill,
+.openTag,
+.rowCount,
+.status,
+.cardEyebrow,
+.cardArrow {
+  font-family: var(--font-mono), monospace;
+}
+
+.modePill,
+.activePill,
+.mutedPill,
+.failedPill,
+.openTag,
+.countPill,
+.inlineStat,
+.cardArrow {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 34px;
+  padding: 0 12px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+
+.modePill {
+  color: #fff8f0;
+  border: 1px solid rgba(159, 56, 20, 0.18);
+  background: linear-gradient(180deg, var(--accent), var(--accent-strong));
+}
+
+.userLabel {
+  color: var(--muted);
+  font-size: 0.78rem;
+}
+
+.page {
+  display: grid;
+  grid-template-columns: minmax(290px, 340px) minmax(0, 1fr);
+  gap: 20px;
+  align-items: start;
+}
+
+.sidebar {
+  display: grid;
+  gap: 16px;
+  align-content: start;
+}
+
+.heroPanel,
+.panel {
+  border-radius: 20px;
+}
+
+.heroPanel {
+  padding: 22px;
+  display: grid;
+  gap: 18px;
+  background:
+    radial-gradient(circle at top left, rgba(217, 89, 43, 0.1), transparent 34%),
+    linear-gradient(180deg, rgba(255, 252, 247, 0.92), rgba(245, 236, 222, 0.76));
+}
+
+.heroTitle {
+  max-width: 10ch;
+  font-size: clamp(2.7rem, 5vw, 4.2rem);
+  line-height: 0.9;
+  letter-spacing: -0.08em;
+  text-transform: lowercase;
+}
+
+.heroCopy,
+.sectionCopy,
+.emptyCard p {
+  color: var(--ink-soft);
+  line-height: 1.65;
+}
+
+.heroStats {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.heroStat,
+.quotaCard {
+  min-height: 84px;
+  padding: 14px;
+  border-radius: 18px;
+  display: grid;
+  gap: 8px;
+  background: var(--paper-strong);
+}
+
+.heroStat strong,
+.quotaCard strong {
+  font-size: 1.5rem;
+  letter-spacing: -0.06em;
+}
+
+.panel {
+  padding: 18px;
+  display: grid;
+  gap: 14px;
+}
+
+.content {
+  display: grid;
+  gap: 16px;
+  align-content: start;
+  min-width: 0;
+}
+
+.contentHead {
+  display: flex;
+  align-items: end;
+  justify-content: space-between;
+  gap: 14px;
+}
+
+.eyebrow,
+.cardEyebrow {
+  color: var(--muted);
+  font-size: 0.72rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.title {
+  max-width: 12ch;
+  margin-top: 6px;
+  font-size: clamp(2.9rem, 6vw, 5rem);
+  line-height: 0.88;
+  letter-spacing: -0.08em;
+  text-transform: lowercase;
+}
+
+.inlineStat,
+.countPill {
+  color: var(--ink);
+  border: 1px solid var(--line);
+  background: var(--paper-strong);
+}
+
+.quotaGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.quotaLabel {
+  color: var(--muted);
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+
+.input {
+  width: 100%;
+  min-height: 50px;
+  padding: 0 14px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  color: var(--ink);
+  background: var(--paper-strong);
+}
+
+.input::placeholder {
+  color: color-mix(in srgb, var(--muted) 70%, transparent);
+}
+
+.input:focus {
+  border-color: rgba(199, 88, 43, 0.38);
+  box-shadow: 0 0 0 4px rgba(199, 88, 43, 0.1);
+}
+
+.primaryButton,
+.ghostButton {
+  min-height: 46px;
+  padding: 0 16px;
+  border-radius: 16px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.primaryButton {
+  border: 1px solid rgba(159, 56, 20, 0.18);
+  color: #fff7ef;
+  background: linear-gradient(180deg, var(--accent), var(--accent-strong));
+  box-shadow: 0 12px 30px rgba(159, 56, 20, 0.18);
+}
+
+.ghostButton {
+  color: var(--ink);
+  border: 1px solid var(--line);
+  background: var(--paper-strong);
+}
+
+.primaryButton:disabled,
+.ghostButton:disabled {
+  opacity: 0.56;
+  cursor: not-allowed;
+}
+
+.status {
+  color: var(--muted);
+  font-size: 0.78rem;
+}
+
+.projectGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  gap: 14px;
+}
+
+.projectCard,
+.emptyCard {
+  padding: 20px;
+  border-radius: 18px;
+}
+
+.projectCard {
+  display: grid;
+  gap: 16px;
+  text-align: left;
+  cursor: pointer;
+  min-height: 210px;
+  align-content: space-between;
+  background:
+    radial-gradient(circle at top right, rgba(87, 118, 178, 0.1), transparent 24%),
+    linear-gradient(180deg, rgba(255, 252, 247, 0.96), rgba(245, 236, 222, 0.78));
+}
+
+.projectCard:hover {
+  border-color: var(--line-strong);
+  box-shadow: var(--shadow);
+}
+
+.emptyCard {
+  min-height: 220px;
+  display: grid;
+  align-content: center;
+  gap: 10px;
+  background: linear-gradient(180deg, rgba(255, 252, 247, 0.92), rgba(245, 236, 222, 0.72));
+}
+
+.emptyCard strong {
+  color: var(--ink);
+  font-size: 1.4rem;
+  letter-spacing: -0.04em;
+}
+
+.projectName {
+  margin-top: 4px;
+  max-width: 12ch;
+  font-size: 2rem;
+  line-height: 0.92;
+  letter-spacing: -0.06em;
+  text-transform: lowercase;
+}
+
+.openTag,
+.cardArrow {
+  color: var(--ink-soft);
+  background: rgba(255, 255, 255, 0.46);
+  border: 1px solid rgba(61, 43, 18, 0.1);
+}
+
+.cardHead {
+  align-items: flex-start;
+  justify-content: space-between;
+}
+
+.activePill {
+  color: var(--good);
+  background: var(--good-soft);
+}
+
+.mutedPill {
+  color: var(--ink);
+  background: rgba(59, 89, 152, 0.08);
+}
+
+.failedPill {
+  color: var(--warn);
+  background: var(--warn-soft);
+}
+
+.cardFooter {
+  justify-content: space-between;
+}
+
+.rowCount {
+  color: var(--muted);
+  font-size: 0.76rem;
+}
+
+@media (max-width: 1180px) {
+  .page {
+    grid-template-columns: 1fr;
+  }
+
+  .sidebar {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 860px) {
+  .sidebar,
+  .heroStats,
+  .quotaGrid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 760px) {
+  .shell {
+    padding: 14px;
+  }
+
+  .topbar,
+  .contentHead {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .title {
+    font-size: clamp(2.6rem, 13vw, 4rem);
+  }
+}
