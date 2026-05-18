@@ -2,27 +2,41 @@
   "name": "relay",
   "version": "1.0.0",
   "private": true,
+  "type": "module",
+  "bin": {
+    "relay": "./dist/src/cli.js"
+  },
   "scripts": {
-    "dev": "next dev --port 2001",
-    "build": "next build",
-    "start": "next start --port 2001",
-    "lint": "eslint ."
+    "build": "tsc",
+    "typecheck": "tsc --noEmit",
+    "lint": "tsc --noEmit",
+    "test": "npm run build --silent && node --test \"dist/test/**/*.test.js\"",
+    "campaign:new": "npm run build --silent && node dist/src/cli.js new",
+    "campaign:validate": "npm run build --silent && node dist/src/cli.js validate",
+    "campaign:preview": "npm run build --silent && node dist/src/cli.js preview",
+    "campaign:test": "npm run build --silent && node dist/src/cli.js test",
+    "campaign:approve": "npm run build --silent && node dist/src/cli.js approve",
+    "campaign:preflight": "npm run build --silent && node dist/src/cli.js preflight",
+    "campaign:send": "npm run build --silent && node dist/src/cli.js send",
+    "campaign:status": "npm run build --silent && node dist/src/cli.js status",
+    "campaign:pause": "npm run build --silent && node dist/src/cli.js pause",
+    "campaign:resume": "npm run build --silent && node dist/src/cli.js resume",
+    "campaign:autostart": "powershell -ExecutionPolicy Bypass -File scripts/start-campaign.ps1",
+    "campaign:schedule": "npm run build --silent && node dist/src/cli.js schedule",
+    "campaign:schedule-plan": "npm run build --silent && node dist/src/cli.js schedule-plan",
+    "campaign:schedule-test": "npm run build --silent && node dist/src/cli.js schedule-test",
+    "campaign:schedule-list": "npm run build --silent && node dist/src/cli.js schedule-list",
+    "campaign:schedule-cancel": "npm run build --silent && node dist/src/cli.js schedule-cancel",
+    "schedule:run-due": "npm run build --silent && node dist/src/cli.js schedule-run-due",
+    "schedule:install": "powershell -ExecutionPolicy Bypass -File scripts/install-windows-scheduler.ps1",
+    "schedule:uninstall": "powershell -ExecutionPolicy Bypass -File scripts/uninstall-windows-scheduler.ps1"
   },
   "dependencies": {
-    "@supabase/ssr": "^0.10.2",
-    "@supabase/supabase-js": "^2.105.1",
-    "next": "16.2.4",
-    "nodemailer": "^8.0.7",
-    "react": "19.2.4",
-    "react-dom": "19.2.4"
+    "nodemailer": "^8.0.7"
   },
   "devDependencies": {
     "@types/node": "^20.19.22",
     "@types/nodemailer": "^8.0.0",
-    "@types/react": "^19.2.2",
-    "@types/react-dom": "^19.2.2",
-    "eslint": "^9.39.0",
-    "eslint-config-next": "16.2.4",
     "typescript": "^5.9.3"
   }
 }
