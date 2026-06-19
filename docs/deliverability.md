@@ -40,6 +40,8 @@ content, and authentication signals.
   limit.
 - Recommended first professor-outreach day: 10-15 messages.
 - Normal ceiling in Relay: 250/day and 100/hour.
+- Current fast Sheet professor plan ceiling: 60/day through Apps Script, below
+  the personal Apps Script 100-recipient/day quota.
 - If any quota, throttle, or suspicious-activity error appears, stop for at least
   24 hours and reduce the next run.
 

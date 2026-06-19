@@ -17,3 +17,5 @@ roof-cleaning/*
 !roof-cleaning/.gitkeep
 battlebots/*
 !battlebots/.gitkeep
+cloud-queues/*
+!cloud-queues/.gitkeep

@@ -24,7 +24,7 @@ Keep source lists and sent ledgers separated by project.
   Ten more MIT professor emails were sent in `research-professors-batch-2` on
   2026-05-18 UTC and are marked `already_sent`.
 - Future professor outreach should use the subject
-  `High School Student + Stanford + Startup/Research` and include
+  `Lab Research + Stanford + High School Student` and include
   `https://aarohkandy.github.io/` at the end of the signature.
 - Run `campaign:preflight` before sending or scheduling to verify selected
   recipients, rendered subjects, global duplicates, and schedule timing.

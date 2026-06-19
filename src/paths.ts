@@ -26,6 +26,7 @@ export function campaignPaths(slug: string, cwd = process.cwd()) {
     out: join(dir, "out"),
     sent: join(dir, "out", "sent.csv"),
     failed: join(dir, "out", "failed.csv"),
+    drafts: join(dir, "out", "drafts.csv"),
   };
 }
 
@@ -48,6 +49,15 @@ export function schedulerPaths(cwd = process.cwd()) {
 
 export function ledgerRoot(cwd = process.cwd()) {
   return join(cwd, "ledgers");
+}
+
+export function cloudQueueRoot(cwd = process.cwd()) {
+  return join(cwd, "cloud-queues");
+}
+
+export function cloudQueuePath(slug: string, cwd = process.cwd()) {
+  const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+  return join(cloudQueueRoot(cwd), `${slug}-${stamp}.json`);
 }
 
 export function globalLedgerPaths(cwd = process.cwd()) {

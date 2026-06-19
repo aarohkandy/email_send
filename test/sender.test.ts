@@ -164,6 +164,35 @@ test("daemon send starts a background worker and completes dry run", async () =>
   assert.match(events, /daemon_started/);
 });
 
+test("daemon send refuses paused campaigns before spawning a worker", async () => {
+  const cwd = await mkdtemp(join(tmpdir(), "relay-daemon-paused-"));
+  const created = await createReadyCampaign(cwd);
+  await approveCampaign(created.slug, cwd);
+  const campaign = await loadCampaign(created.slug, cwd);
+  await saveState(created.slug, {
+    ...campaign.state,
+    paused: true,
+    pauseReason: "SMTP auth failed",
+  }, cwd);
+
+  await assert.rejects(
+    () =>
+      runSend(
+        {
+          slug: created.slug,
+          count: 1,
+          over: "1m",
+          daemon: true,
+          daemonWorker: false,
+          dryRun: true,
+          cwd,
+        },
+        mockMailer(),
+      ),
+    /Campaign is paused: SMTP auth failed/,
+  );
+});
+
 async function createReadyCampaign(cwd: string) {
   const created = await createCampaign("Ready Campaign", cwd);
   const paths = campaignPaths(created.slug, cwd);

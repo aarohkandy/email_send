@@ -2,7 +2,7 @@ import { invalidRowReasons } from "./csv.js";
 import { campaignFingerprint, renderTemplate, validateTemplateTokens } from "./template.js";
 import type { Campaign, RecipientRow } from "./types.js";
 
-export const PROFESSOR_OUTREACH_SUBJECT = "High School Student + Stanford + Startup/Research";
+export const PROFESSOR_OUTREACH_SUBJECT = "Lab Research + Stanford + High School Student";
 export const PERSONAL_WEBSITE_URL = "https://aarohkandy.github.io/";
 
 export function validateCampaign(campaign: Campaign) {

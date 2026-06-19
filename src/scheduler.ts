@@ -8,7 +8,7 @@ import { campaignPaths, schedulerPaths } from "./paths.js";
 import { resolveSendDuration } from "./send-options.js";
 import { buildSendingPlan } from "./sending-plan.js";
 import { runSend } from "./sender.js";
-import { nowIso, parseScheduleAt, sleep } from "./time.js";
+import { nowIso, parseDuration, parseScheduleAt, sleep } from "./time.js";
 import type { Mailer } from "./types.js";
 
 export type ScheduledJobStatus = "pending" | "started" | "completed" | "cancelled" | "failed";
@@ -41,16 +41,36 @@ export type ScheduleStore = {
 export type DueJobResult = {
   id: string;
   campaign: string;
-  status: "started" | "completed" | "failed";
+  status: "rescheduled" | "started" | "completed" | "failed";
   pid?: number;
   error?: string;
+  count?: number;
+  firstRunAt?: string;
+  lastRunAt?: string;
+};
+
+export type SchedulerHealth = {
+  now: string;
+  counts: Record<ScheduledJobStatus, number>;
+  total: number;
+  pending: number;
+  due: number;
+  overdue: number;
+  autoRepairNeeded: boolean;
+  nextPending: ScheduledJob | null;
+  firstOverdue: ScheduledJob | null;
+  nextSafeSendWindow: string;
 };
 
 type StartDueJob = (job: ScheduledJob, cwd: string) => Promise<{ pid: number }>;
 
 const EMPTY_STORE: ScheduleStore = { version: 1, jobs: [] };
 const MAX_STARTED_JOBS_PER_CHECK = 1;
-const MAX_JOB_LATENESS_MS = 5 * 60 * 1000;
+const AUTO_RESCHEDULE_AFTER_MS = 5 * 60 * 1000;
+const MIN_AUTO_RESCHEDULE_SEND_GAP_MS = 7 * 60 * 1000;
+const MIN_AUTO_RESCHEDULE_TEST_GAP_MS = 60 * 1000;
+const AUTO_RESCHEDULE_SEND_WINDOW_START = { hour: 9, minute: 0 };
+const AUTO_RESCHEDULE_SEND_WINDOW_END = { hour: 15, minute: 45 };
 const daemonMailer: Mailer = {
   async send() {
     return { messageId: "daemon-parent" };
@@ -64,6 +84,7 @@ export async function scheduleCampaign(input: {
   over: string;
   every: string;
   dryRun: boolean;
+  row?: number | null;
   cwd?: string;
   now?: Date;
 }) {
@@ -82,7 +103,7 @@ export async function scheduleCampaign(input: {
     count: input.count,
     over,
     every: input.every.trim() || null,
-    row: null,
+    row: input.row ?? null,
     to: null,
     runAt,
     dryRun: input.dryRun,
@@ -153,6 +174,9 @@ export async function scheduleCampaignPlan(input: {
   windowEnd: string;
   dryRun: boolean;
   skipWeekends?: boolean;
+  skipUsHolidays?: boolean;
+  spreadEvenly?: boolean;
+  rows?: number[];
   seed?: string;
   cwd?: string;
   now?: Date;
@@ -168,25 +192,18 @@ export async function scheduleCampaignPlan(input: {
     windowStart: input.windowStart,
     windowEnd: input.windowEnd,
     skipWeekends: input.skipWeekends,
+    skipUsHolidays: input.skipUsHolidays,
+    spreadEvenly: input.spreadEvenly,
     seed: input.seed,
     now: input.now,
   });
-  const jobs: ScheduledJob[] = [];
-
-  for (const send of planned) {
-    jobs.push(
-      await scheduleCampaign({
-        campaign: input.campaign,
-        count: 1,
-        at: send.runAt.toISOString(),
-        over: "1m",
-        every: "",
-        dryRun: input.dryRun,
-        cwd,
-        now: input.now,
-      }),
-    );
-  }
+  const jobs = await scheduleCampaignAtTimes({
+    campaign: input.campaign,
+    planned,
+    rows: input.rows,
+    dryRun: input.dryRun,
+    cwd,
+  });
 
   await appendSchedulerEvent(
     {
@@ -201,8 +218,95 @@ export async function scheduleCampaignPlan(input: {
   return { planned, jobs };
 }
 
+export async function scheduleCampaignAtTimes(input: {
+  campaign: string;
+  planned: Array<{ runAt: Date }>;
+  rows?: number[];
+  dryRun: boolean;
+  cwd?: string;
+}) {
+  const cwd = input.cwd ?? process.cwd();
+  if (input.rows && input.rows.length !== input.planned.length) {
+    throw new Error("Scheduled rows and planned sends must have the same length.");
+  }
+  const store = await readScheduleStore(cwd);
+  const jobs: ScheduledJob[] = input.planned.map((send, index) => ({
+    id: randomUUID().slice(0, 8),
+    kind: "send",
+    campaign: input.campaign,
+    count: 1,
+    over: "1m",
+    every: null,
+    row: input.rows?.[index] ?? null,
+    to: null,
+    runAt: send.runAt.toISOString(),
+    dryRun: input.dryRun,
+    status: "pending",
+    createdAt: nowIso(),
+    startedAt: null,
+    daemonPid: null,
+    cancelledAt: null,
+    error: null,
+  }));
+
+  store.jobs.push(...jobs);
+  await writeScheduleStore(store, cwd);
+  await appendSchedulerEvent(
+    {
+      type: "smart_plan_scheduled",
+      campaign: input.campaign,
+      count: jobs.length,
+      jobs: jobs.map((job) => job.id),
+    },
+    cwd,
+  );
+
+  return jobs;
+}
+
 export async function listScheduledJobs(cwd = process.cwd()) {
   return (await readScheduleStore(cwd)).jobs;
+}
+
+export async function getSchedulerHealth(input: {
+  cwd?: string;
+  now?: Date;
+} = {}): Promise<SchedulerHealth> {
+  const cwd = input.cwd ?? process.cwd();
+  const now = input.now ?? new Date();
+  const jobs = (await readScheduleStore(cwd)).jobs;
+  const counts: Record<ScheduledJobStatus, number> = {
+    pending: 0,
+    started: 0,
+    completed: 0,
+    cancelled: 0,
+    failed: 0,
+  };
+
+  for (const job of jobs) {
+    counts[job.status] += 1;
+  }
+
+  const pending = jobs
+    .filter((job) => job.status === "pending")
+    .sort((left, right) => new Date(left.runAt).getTime() - new Date(right.runAt).getTime());
+  const due = pending.filter((job) => new Date(job.runAt).getTime() <= now.getTime());
+  const overdue = pending.filter(
+    (job) => now.getTime() - new Date(job.runAt).getTime() > AUTO_RESCHEDULE_AFTER_MS,
+  );
+
+  return {
+    now: now.toISOString(),
+    counts,
+    total: jobs.length,
+    pending: counts.pending,
+    due: due.length,
+    overdue: overdue.length,
+    autoRepairNeeded: overdue.length > 0,
+    nextPending: pending[0] ?? null,
+    firstOverdue: overdue[0] ?? null,
+    nextSafeSendWindow: new Date(nextAllowedSendTime(now.getTime())).toISOString(),
+  };
 }
 
 export async function cancelScheduledJob(id: string, cwd = process.cwd()) {
@@ -224,6 +328,45 @@ export async function cancelScheduledJob(id: string, cwd = process.cwd()) {
   return job;
 }
 
+export async function cancelPendingScheduledJobsForCampaign(input: {
+  campaign: string;
+  cwd?: string;
+}) {
+  const cwd = input.cwd ?? process.cwd();
+  const store = await readScheduleStore(cwd);
+  const now = nowIso();
+  const cancelled: ScheduledJob[] = [];
+
+  for (const job of store.jobs) {
+    if (job.campaign !== input.campaign || job.status !== "pending") {
+      continue;
+    }
+
+    job.status = "cancelled";
+    job.cancelledAt = now;
+    cancelled.push(job);
+  }
+
+  if (cancelled.length > 0) {
+    await writeScheduleStore(store, cwd);
+    await appendSchedulerEvent(
+      {
+        type: "campaign_pending_jobs_cancelled",
+        campaign: input.campaign,
+        count: cancelled.length,
+        jobs: cancelled.map((job) => job.id),
+      },
+      cwd,
+    );
+  }
+
+  return {
+    campaign: input.campaign,
+    cancelled,
+    cancelledCount: cancelled.length,
+  };
+}
+
 export async function runDueScheduledJobs(input: {
   cwd?: string;
   now?: Date;
@@ -234,28 +377,26 @@ export async function runDueScheduledJobs(input: {
   const startJob = input.startJob ?? startDaemonForJob;
   const store = await readScheduleStore(cwd);
   const results: DueJobResult[] = [];
-  let changed = false;
+  const rescheduled = await autoRescheduleOverduePendingJobs(store, cwd, now);
+  let changed = rescheduled !== null;
   let startedJobs = 0;
+
+  if (rescheduled) {
+    results.push({
+      id: rescheduled.firstJob,
+      campaign: rescheduled.campaign,
+      status: "rescheduled",
+      count: rescheduled.count,
+      firstRunAt: rescheduled.firstNewRunAt,
+      lastRunAt: rescheduled.lastNewRunAt,
+    });
+  }
+
   const dueJobs = store.jobs
     .filter((job) => job.status === "pending" && new Date(job.runAt).getTime() <= now.getTime())
     .sort((left, right) => new Date(left.runAt).getTime() - new Date(right.runAt).getTime());
 
   for (const job of dueJobs) {
-    const lateMs = now.getTime() - new Date(job.runAt).getTime();
-
-    if (lateMs > MAX_JOB_LATENESS_MS) {
-      const message = "Scheduled job missed its send window; reschedule to avoid catch-up bursts.";
-      job.status = "failed";
-      job.error = message;
-      results.push({ id: job.id, campaign: job.campaign, status: "failed", error: message });
-      await appendSchedulerEvent(
-        { type: "job_failed", id: job.id, campaign: job.campaign, error: message },
-        cwd,
-      );
-      changed = true;
-      continue;
-    }
-
     if (startedJobs >= MAX_STARTED_JOBS_PER_CHECK) {
       continue;
     }
@@ -298,6 +439,213 @@ export async function runDueScheduledJobs(input: {
   return results;
 }
 
+async function autoRescheduleOverduePendingJobs(
+  store: ScheduleStore,
+  cwd: string,
+  now: Date,
+) {
+  const pending = store.jobs
+    .filter((job) => job.status === "pending")
+    .sort((left, right) => new Date(left.runAt).getTime() - new Date(right.runAt).getTime());
+
+  if (pending.length === 0) {
+    return null;
+  }
+
+  const earliestRunAt = new Date(pending[0].runAt).getTime();
+  if (now.getTime() - earliestRunAt <= AUTO_RESCHEDULE_AFTER_MS) {
+    return null;
+  }
+
+  let previousOriginalRunAt = earliestRunAt;
+  let previousRescheduledRunAt = nextAllowedRunTime(pending[0], now.getTime());
+  let previousJob = pending[0];
+  const changedJobs: Array<{ id: string; oldRunAt: string; newRunAt: string }> = [];
+
+  for (let index = 0; index < pending.length; index += 1) {
+    const job = pending[index];
+    const originalRunAt = new Date(job.runAt).getTime();
+    let nextRunAt = originalRunAt;
+
+    if (index === 0) {
+      nextRunAt = previousRescheduledRunAt;
+    } else {
+      const plannedGap = Math.max(
+        minAutoRescheduleGapMs(previousJob, job),
+        originalRunAt - previousOriginalRunAt,
+      );
+      const earliestAllowed = previousRescheduledRunAt + plannedGap;
+      if (nextRunAt < earliestAllowed) {
+        nextRunAt = earliestAllowed;
+      }
+      nextRunAt = nextAllowedRunTime(job, nextRunAt);
+    }
+
+    if (nextRunAt !== originalRunAt) {
+      const oldRunAt = job.runAt;
+      job.runAt = new Date(nextRunAt).toISOString();
+      job.error = null;
+      changedJobs.push({ id: job.id, oldRunAt, newRunAt: job.runAt });
+    }
+
+    previousOriginalRunAt = originalRunAt;
+    previousRescheduledRunAt = nextRunAt;
+    previousJob = job;
+  }
+
+  if (changedJobs.length === 0) {
+    return null;
+  }
+
+  const first = changedJobs[0];
+  const last = changedJobs[changedJobs.length - 1];
+  const summary = {
+    campaign: pending[0].campaign,
+    count: changedJobs.length,
+    firstJob: first.id,
+    firstOldRunAt: first.oldRunAt,
+    firstNewRunAt: first.newRunAt,
+    lastJob: last.id,
+    lastOldRunAt: last.oldRunAt,
+    lastNewRunAt: last.newRunAt,
+  };
+
+  await appendSchedulerEvent(
+    {
+      type: "jobs_auto_rescheduled_after_missed_window",
+      ...summary,
+    },
+    cwd,
+  );
+
+  return summary;
+}
+
+function minAutoRescheduleGapMs(left: ScheduledJob, right: ScheduledJob) {
+  const baseline = (left.kind ?? "send") === "test" && (right.kind ?? "send") === "test"
+    ? MIN_AUTO_RESCHEDULE_TEST_GAP_MS
+    : MIN_AUTO_RESCHEDULE_SEND_GAP_MS;
+  return Math.max(baseline, safeDurationMs(left.over));
+}
+
+function nextAllowedRunTime(job: ScheduledJob, candidateMs: number) {
+  return (job.kind ?? "send") === "test"
+    ? candidateMs
+    : nextAllowedSendTime(candidateMs, { allowWeekends: isWeekend(new Date(job.runAt)) });
+}
+
+function nextAllowedSendTime(candidateMs: number, options: { allowWeekends?: boolean } = {}) {
+  let candidate = new Date(candidateMs);
+
+  while (!isEligibleSendDay(candidate, options)) {
+    candidate = atAutoWindowStart(addDays(candidate, 1));
+  }
+
+  const start = atAutoWindowStart(candidate);
+  const end = atAutoWindowEnd(candidate);
+
+  if (candidate.getTime() < start.getTime()) {
+    return start.getTime();
+  }
+  if (candidate.getTime() <= end.getTime()) {
+    return candidate.getTime();
+  }
+
+  return nextAllowedSendTime(atAutoWindowStart(addDays(candidate, 1)).getTime(), options);
+}
+
+function isEligibleSendDay(date: Date, options: { allowWeekends?: boolean } = {}) {
+  return (options.allowWeekends || !isWeekend(date)) && !isCommonUsHoliday(date);
+}
+
+function isWeekend(date: Date) {
+  return date.getDay() === 0 || date.getDay() === 6;
+}
+
+function isCommonUsHoliday(date: Date) {
+  const month = date.getMonth();
+  const day = date.getDate();
+  const weekday = date.getDay();
+
+  if (
+    isObservedFixedHoliday(date, 0, 1) ||
+    isObservedFixedHoliday(date, 5, 19) ||
+    isObservedFixedHoliday(date, 6, 4) ||
+    isObservedFixedHoliday(date, 11, 25)
+  ) {
+    return true;
+  }
+  if (month === 4 && weekday === 1 && day + 7 > 31) {
+    return true;
+  }
+  if (month === 8 && weekday === 1 && day <= 7) {
+    return true;
+  }
+  if (month === 10 && weekday === 4 && day >= 22 && day <= 28) {
+    return true;
+  }
+  return false;
+}
+
+function isObservedFixedHoliday(date: Date, month: number, day: number) {
+  if (date.getMonth() === month && date.getDate() === day) {
+    return true;
+  }
+
+  const holiday = new Date(date.getFullYear(), month, day, 0, 0, 0, 0);
+  if (holiday.getDay() === 6) {
+    return sameDate(date, new Date(date.getFullYear(), month, day - 1, 0, 0, 0, 0));
+  }
+  if (holiday.getDay() === 0) {
+    return sameDate(date, new Date(date.getFullYear(), month, day + 1, 0, 0, 0, 0));
+  }
+  return false;
+}
+
+function sameDate(left: Date, right: Date) {
+  return (
+    left.getFullYear() === right.getFullYear() &&
+    left.getMonth() === right.getMonth() &&
+    left.getDate() === right.getDate()
+  );
+}
+
+function addDays(date: Date, days: number) {
+  return new Date(date.getFullYear(), date.getMonth(), date.getDate() + days, 0, 0, 0, 0);
+}
+
+function atAutoWindowStart(date: Date) {
+  return new Date(
+    date.getFullYear(),
+    date.getMonth(),
+    date.getDate(),
+    AUTO_RESCHEDULE_SEND_WINDOW_START.hour,
+    AUTO_RESCHEDULE_SEND_WINDOW_START.minute,
+    0,
+    0,
+  );
+}
+
+function atAutoWindowEnd(date: Date) {
+  return new Date(
+    date.getFullYear(),
+    date.getMonth(),
+    date.getDate(),
+    AUTO_RESCHEDULE_SEND_WINDOW_END.hour,
+    AUTO_RESCHEDULE_SEND_WINDOW_END.minute,
+    0,
+    0,
+  );
+}
+
+function safeDurationMs(value: string) {
+  try {
+    return parseDuration(value);
+  } catch {
+    return 0;
+  }
+}
+
 async function startDaemonForJob(job: ScheduledJob, cwd: string) {
   if (job.kind === "test") {
     return startTestWorkerForJob(job, cwd);
@@ -311,6 +659,7 @@ async function startDaemonForJob(job: ScheduledJob, cwd: string) {
       daemon: true,
       daemonWorker: false,
       dryRun: job.dryRun,
+      row: job.row,
       cwd,
     },
     daemonMailer,

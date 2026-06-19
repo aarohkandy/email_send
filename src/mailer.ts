@@ -35,6 +35,7 @@ export function createGmailMailer(input: {
         replyTo: message.replyTo.trim() || undefined,
         subject: message.subject,
         text: message.text,
+        html: message.html ?? htmlFromPlainText(message.text),
         attachments: message.attachments?.map((path) => ({ path })),
       });
 
@@ -43,9 +44,51 @@ export function createGmailMailer(input: {
   };
 }
 
+export async function verifyGmailSmtp(input: {
+  user: string;
+  appPassword: string;
+}) {
+  const transport = nodemailer.createTransport({
+    host: "smtp.gmail.com",
+    port: 465,
+    secure: true,
+    connectionTimeout: 15000,
+    greetingTimeout: 15000,
+    socketTimeout: 30000,
+    auth: {
+      user: input.user,
+      pass: input.appPassword,
+    },
+  });
+
+  try {
+    await transport.verify();
+  } finally {
+    transport.close();
+  }
+}
+
 export function buildFromAddress(fromName: string, email: string) {
   const safeName = fromName.trim().replace(/"/g, "");
   return safeName ? `"${safeName}" <${email}>` : email;
+}
+
+export function htmlFromPlainText(text: string) {
+  const escaped = escapeHtml(text);
+  const linked = escaped.replace(
+    /https?:\/\/[^\s<)]+/g,
+    (url) => `<a href="${url}" target="_blank" rel="noopener noreferrer">${url}</a>`,
+  );
+
+  return `<div style="white-space: pre-wrap; font-family: Arial, sans-serif; font-size: 14px; line-height: 1.45;">${linked}</div>`;
+}
+
+function escapeHtml(value: string) {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
 }
 
 export function classifyMailError(error: unknown): ClassifiedMailError {

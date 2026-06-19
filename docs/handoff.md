@@ -108,6 +108,16 @@ Schedule a future run:
 npm.cmd run campaign:schedule -- --campaign <slug> --count 100 --every 2m --at "2026-05-19 13:20"
 ```
 
+Preferred no-cloud-project executor when the laptop should not be responsible:
+
+```powershell
+npm.cmd run campaign:sheet-plan -- --campaign <slug> --count 10 --start-date 2026-05-22 --at 09:15 --every 12m
+```
+
+Then load the JSON into the Google Sheet + Apps Script runner in
+`docs/cloud-scheduler.md`. Apps Script starts paused and does not send until the
+Sheet rows are approved and `resumeRelay()` is run under `aarohkandy@gmail.com`.
+
 For professor outreach, prefer the slow randomized plan command and always
 preflight and preview before saving:
 
@@ -125,18 +135,33 @@ Install once:
 npm.cmd run schedule:install
 ```
 
-The installed Windows task is named `RelayEmailScheduler`. It wakes once per
-minute through `scripts/run-due-jobs-hidden.vbs`; the PowerShell runner checks
-once immediately and once again 30 seconds later. It uses `wscript.exe` plus
-hidden, non-interactive PowerShell. Keep that indirection in place; direct
-`powershell.exe` scheduled-task actions can briefly flash a terminal and steal
-focus from the user. The task settings should have `Hidden=True`. Due campaign
-workers are spawned from Node with `windowsHide: true`.
+The installed Windows tasks are named `RelayEmailScheduler`,
+`RelayEmailSchedulerNext`, and `RelayEmailJob_<job id>`.
+`RelayEmailJob_<job id>` is a one-shot task for each pending job's exact planned
+timestamp; `RelayEmailSchedulerNext` is a one-shot task armed for the earliest
+pending job time; `RelayEmailScheduler` wakes once per minute through
+`scripts/run-due-jobs-hidden.vbs` as backup and also runs once at Windows logon.
+The PowerShell runner checks once immediately and once again 30 seconds later.
+All tasks use `wscript.exe` plus hidden, non-interactive PowerShell. Keep that
+indirection in place; direct `powershell.exe` scheduled-task actions can briefly
+flash a terminal and steal focus from the user. Task settings should have
+`Hidden=True` and `WakeToRun=True`. Due campaign workers are spawned from Node
+with `windowsHide: true`. The checker should leave due jobs pending if
+`smtp.gmail.com:465` is not reachable yet after wake or reboot, and schedule,
+cancel, and auto-reschedule paths should refresh both the next-run task and the
+per-job tasks. The hidden runner uses a local lock file so overlapping exact
+triggers do not start duplicate due-job checks.
 
 Check scheduled jobs:
 
 ```powershell
 npm.cmd run campaign:schedule-list
+```
+
+Health summary:
+
+```powershell
+npm.cmd run schedule:health
 ```
 
 Manual due-job check:
@@ -150,6 +175,9 @@ Remove the Windows scheduled task:
 ```powershell
 npm.cmd run schedule:uninstall
 ```
+
+This removes `RelayEmailScheduler`, `RelayEmailSchedulerNext`, and all
+`RelayEmailJob_*` tasks.
 
 ## Status And Logs
 
@@ -179,7 +207,8 @@ Relay enforces:
 - global sent ledger matches are blocked before sending or scheduling
 - fatal Gmail errors pause the campaign
 - scheduled jobs start the existing background sender and then exit
-- the due-job checker starts at most one due job per minute and fails stale
-  missed jobs instead of catching up in a burst
+- the due-job checker starts at most one due job per pass and rolls stale
+  missed jobs into safe weekday sending windows while preserving planned gaps
+  instead of burning them or catching up in a burst
 - the Windows checker stays quiet and hidden when no jobs are due, so idle disk
   use is tiny and no terminal should appear

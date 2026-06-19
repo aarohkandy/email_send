@@ -80,6 +80,15 @@ export type FailedRecord = {
   error: string;
 };
 
+export type DraftRecord = {
+  rowId: string;
+  rowNumber: number;
+  email: string;
+  at: string;
+  draftId: string;
+  subject: string;
+};
+
 export type SendResult = {
   messageId: string;
 };
@@ -89,6 +98,7 @@ export type Mailer = {
     to: string;
     subject: string;
     text: string;
+    html?: string;
     fromName: string;
     replyTo: string;
     attachments?: string[];

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 
-import type { FailedRecord, ParsedCsv, RecipientRow, SendRecord } from "./types.js";
+import type { DraftRecord, FailedRecord, ParsedCsv, RecipientRow, SendRecord } from "./types.js";
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 export const REQUIRED_COLUMNS = ["email", "name", "personal_name"];
@@ -129,8 +129,20 @@ export function parseFailedCsv(input: string) {
   }));
 }
 
-function parseOutputRows(input: string) {
-  const rows = parseDelimited(input, detectDelimiter(input))
+export function parseDraftCsv(input: string) {
+  return parseOutputRows(input).map((row): DraftRecord => ({
+    rowId: row.row_id ?? "",
+    rowNumber: Number(row.row_number ?? 0),
+    email: row.email ?? "",
+    at: row.drafted_at ?? "",
+    draftId: row.draft_id ?? "",
+    subject: row.subject ?? "",
+  }));
+}
+
+export function parseOutputRows(input: string) {
+  const text = stripBom(input);
+  const rows = parseDelimited(text, detectDelimiter(text))
     .map((row) => row.map((cell) => cell.trim()))
     .filter((row) => row.some((cell) => cell.length > 0));
 

@@ -29,15 +29,12 @@ export type SendOptions = {
   daemon: boolean;
   daemonWorker: boolean;
   dryRun: boolean;
+  row?: number | null;
   cwd?: string;
 };
 
 export async function runSend(options: SendOptions, mailer: Mailer) {
   const cwd = options.cwd ?? process.cwd();
-
-  if (options.daemon && !options.daemonWorker) {
-    return startDaemon(options, cwd);
-  }
 
   const campaign = await loadCampaign(options.slug, cwd);
   const issues = validateCampaign(campaign);
@@ -51,6 +48,10 @@ export async function runSend(options: SendOptions, mailer: Mailer) {
   }
   if (campaign.state.paused) {
     throw new Error(`Campaign is paused: ${campaign.state.pauseReason ?? "No reason recorded"}`);
+  }
+
+  if (options.daemon && !options.daemonWorker) {
+    return startDaemon(options, cwd);
   }
 
   const sent = await readSent(options.slug, cwd);
@@ -78,8 +79,10 @@ export async function runSend(options: SendOptions, mailer: Mailer) {
   const candidates = campaign.recipients.rows.filter(
     (row) => !sentIds.has(row.rowId) && !failedIds.has(row.rowId) && invalidRowReasons(row).length === 0,
   );
-  const requestedCount = options.count;
-  const queue = candidates.slice(0, requestedCount);
+  const queue = options.row
+    ? [selectPendingCandidate(candidates, options.row)]
+    : candidates.slice(0, options.count);
+  const requestedCount = queue.length;
   const globalConflicts = findGlobalSentConflicts(queue, globalSent);
 
   if (globalConflicts.length > 0) {
@@ -252,6 +255,9 @@ async function startDaemon(options: SendOptions, cwd: string) {
   if (options.dryRun) {
     args.push("--dry-run");
   }
+  if (options.row) {
+    args.push("--row", String(options.row));
+  }
 
   const out = openSync(paths.workerOut, "a");
   const err = openSync(paths.workerErr, "a");
@@ -269,4 +275,12 @@ async function startDaemon(options: SendOptions, cwd: string) {
   await appendEvent(options.slug, { type: "daemon_started", pid: child.pid }, cwd);
 
   return { pid: child.pid ?? 0 };
+}
+
+function selectPendingCandidate(candidates: RecipientRow[], rowNumber: number) {
+  const row = candidates.find((entry) => entry.rowNumber === rowNumber);
+  if (!row) {
+    throw new Error(`Row ${rowNumber} is not pending, valid, and unsent.`);
+  }
+  return row;
 }

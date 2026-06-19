@@ -21,7 +21,7 @@ marked `already_sent` or `duplicate_in_project`. Do not send rows where
 Subject:
 
 ```text
-High School Student + Stanford + Startup/Research
+Lab Research + Stanford + High School Student
 ```
 
 Signature must include:
@@ -61,6 +61,46 @@ Create the future schedule only after reviewing the preview:
 ```powershell
 npm.cmd run campaign:schedule-plan -- --campaign <slug> --count 50 --start-date 2026-05-19
 ```
+
+For the full professor list, use the smart ramp planner:
+
+```powershell
+npm.cmd run campaign:schedule-smart-plan -- --campaign <slug> --count <pending> --start-date 2026-05-25 --preview
+npm.cmd run campaign:schedule-smart-plan -- --campaign <slug> --count <pending> --start-date 2026-05-25
+```
+
+For the current higher-throughput non-Stanford plan, use the Google Sheet
+executor instead of Windows:
+
+```powershell
+npm.cmd run campaign:sheet-fast-plan -- --preview
+npm.cmd run campaign:sheet-fast-plan -- --drive-attachment-ids <google-drive-file-id>
+```
+
+This excludes `@stanford.edu`, uses Apps Script under `aarohkandy@gmail.com`,
+includes weekends, skips common US holidays, uses a three-week ramp of
+`45, 50, 55, then 50-60/day` with a `60/day` Apps Script cap, and writes a
+Claude review packet beside the JSON queue. Before resuming the Sheet trigger,
+cancel old local Windows jobs:
+
+```powershell
+npm.cmd run campaign:schedule-cancel-campaign -- --campaign research-professors-impact-practice-2026-05-18 --yes
+```
+
+Smart plan behavior:
+
+- skips weekends and common US holidays unless explicitly overridden
+- ramps daily volume from 15 to 40 emails per eligible weekday
+- schedules one one-email job per recipient
+- adds seconds jitter and avoids neat minute/second marks such as `10:05:30`
+- uses a deterministic seed so preview and saved jobs match
+- relies on the hidden Windows checker to wake and start due jobs
+
+If the computer is off or blocked long enough for jobs to miss their send
+window by more than five minutes, Relay rolls the pending queue forward into
+the next safe weekday sending window while preserving the planned gaps. It
+starts at most one job per checker pass, so missed jobs are delayed instead of
+burned or caught up in a burst.
 
 The same command arguments produce the same randomized plan because Relay uses a
 plan seed. To get a different randomized layout, pass a different `--seed`.
@@ -122,12 +162,19 @@ Google says to avoid bursts, start with low sending volume, increase volume
 slowly, and monitor spam rate, reputation, server responses, bounces, and
 deferrals. Google also says Gmail personal accounts are limited to 500 sent
 messages per day, but that limit is not a safe outreach target.
+For the Google Sheet executor under a personal `gmail.com` account, Apps Script
+lists `100` email recipients per day, so the fast professor plan caps at `60`
+per day and leaves room for normal mail, summaries, and quota drift.
+When every selected row has a recorded Gmail draft, the fast Sheet queue can use
+`sendMode=draft`; Apps Script then sends the matching existing Gmail draft, which
+preserves the resume attachment already saved in the draft.
 
 Useful references:
 
 - Gmail sending limits: https://support.google.com/mail/answer/22839
 - Google sender guidelines: https://support.google.com/a/answer/81126
 - Google sender guidelines FAQ: https://support.google.com/a/answer/14229414
+- Apps Script quotas: https://developers.google.com/apps-script/guides/services/quotas
 - Gmail Postmaster Tools: https://support.google.com/mail/answer/14668346
 - Twilio SendGrid IP warmup: https://www.twilio.com/docs/sendgrid/ui/sending-email/warming-up-an-ip-address
 - Postmark delivery troubleshooting: https://postmarkapp.com/support/article/troubleshooting-email-delivery-issues

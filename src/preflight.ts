@@ -2,6 +2,7 @@ import { stat } from "node:fs/promises";
 import { isAbsolute, resolve } from "node:path";
 
 import { invalidRowReasons } from "./csv.js";
+import { rotateRowsBySchool } from "./recipient-order.js";
 import { findGlobalSentConflicts, normalizeEmail } from "./safety.js";
 import { buildSendingPlan, type PlannedSend } from "./sending-plan.js";
 import { loadCampaign, readFailed, readGlobalSent, readSent } from "./store.js";
@@ -18,6 +19,11 @@ export type PreflightScheduleOptions = {
   windowStart: string;
   windowEnd: string;
   skipWeekends: boolean;
+  skipUsHolidays: boolean;
+  spreadEvenly: boolean;
+  pinRows: boolean;
+  rotateSchools: boolean;
+  schoolCooldown: number;
   seed: string;
 };
 
@@ -75,24 +81,43 @@ export async function buildPreflightReport(input: {
   const sentIds = new Set(sent.map((record) => record.rowId));
   const failedIds = new Set(failed.map((record) => record.rowId));
   const invalidRows = campaign.recipients.rows.filter((row) => invalidRowReasons(row).length > 0);
+  const globalEmails = new Set(globalSent.map((record) => normalizeEmail(record.email)));
   const pendingRows = campaign.recipients.rows.filter(
     (row) =>
       !sentIds.has(row.rowId) &&
       !failedIds.has(row.rowId) &&
       invalidRowReasons(row).length === 0,
   );
+  const eligibleRows = input.schedule?.pinRows
+    ? pendingRows.filter((row) => !globalEmails.has(normalizeEmail(row.email)))
+    : pendingRows;
 
   if (!Number.isInteger(input.count) || input.count <= 0) {
     issues.push("--count must be a positive integer.");
   }
-  if (input.count > pendingRows.length) {
-    issues.push(`Only ${pendingRows.length} pending recipients remain in ${input.slug}.`);
+  if (input.count > eligibleRows.length) {
+    issues.push(`Only ${eligibleRows.length} eligible pending recipients remain in ${input.slug}.`);
+  }
+  if (input.schedule?.rotateSchools && !input.schedule.pinRows) {
+    issues.push("--rotate-schools requires --pin-rows.");
   }
 
-  const selectedRows = pendingRows.slice(0, Math.max(0, input.count));
+  const baseSelectedRows = eligibleRows.slice(0, Math.max(0, input.count));
+  const selectedRows = input.schedule?.rotateSchools
+    ? rotateRowsBySchool({
+        rows: baseSelectedRows,
+        seed: `${input.schedule.seed}|school-rotation`,
+        cooldown: input.schedule.schoolCooldown,
+      })
+    : baseSelectedRows;
   const globalConflicts = findGlobalSentConflicts(selectedRows, globalSent);
   if (globalConflicts.length > 0) {
     issues.push("Selected recipients include address(es) already present in the global sent ledger.");
+  }
+  if (input.schedule?.pinRows && pendingRows.length !== eligibleRows.length) {
+    warnings.push(
+      `Skipped ${pendingRows.length - eligibleRows.length} pending recipient(s) already present in the global sent ledger.`,
+    );
   }
 
   const duplicatePendingEmails = findDuplicateEmails(selectedRows);
@@ -117,7 +142,7 @@ export async function buildPreflightReport(input: {
   }
 
   const hasValidCount = Number.isInteger(input.count) && input.count > 0;
-  const planned = input.schedule && hasValidCount && input.count <= pendingRows.length
+  const planned = input.schedule && hasValidCount && input.count <= eligibleRows.length
     ? buildSendingPlan({
         totalCount: input.count,
         startDate: input.schedule.startDate,
@@ -128,6 +153,8 @@ export async function buildPreflightReport(input: {
         windowStart: input.schedule.windowStart,
         windowEnd: input.schedule.windowEnd,
         skipWeekends: input.schedule.skipWeekends,
+        skipUsHolidays: input.schedule.skipUsHolidays,
+        spreadEvenly: input.schedule.spreadEvenly,
         seed: input.schedule.seed,
         now,
       })

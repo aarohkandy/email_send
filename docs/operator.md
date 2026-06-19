@@ -154,6 +154,25 @@ and Gmail Sent will not change.
 npm.cmd run campaign:approve -- --campaign mit-professor-outreach
 ```
 
+## Create Gmail Drafts Without Sending
+
+Use this when you want Gmail drafts for the remaining pending recipients:
+
+```powershell
+npm.cmd run campaign:draft -- --campaign mit-professor-outreach
+```
+
+To limit the number:
+
+```powershell
+npm.cmd run campaign:draft -- --campaign mit-professor-outreach --count 5
+```
+
+Draft creation uses Gmail IMAP with `.env.local`, writes messages into Gmail's
+Drafts mailbox, and does not send or update sent ledgers. Relay records created
+drafts in `campaigns/<slug>/out/drafts.csv` so rerunning the command skips rows
+that already have drafts.
+
 Approval is required before any real send. If the template or recipient CSV
 content changes, approve again after another test.
 
@@ -201,15 +220,31 @@ Relay enforces:
 
 ## 11. Schedule For Later
 
+Preferred when the laptop should not be responsible for timing:
+
+```powershell
+npm.cmd run campaign:sheet-plan -- --campaign mit-professor-outreach --count 10 --start-date 2026-05-22 --at 09:15 --every 12m
+```
+
+Then load the generated JSON into the Google Sheet + Apps Script runner in
+`docs/cloud-scheduler.md`. That runner sends from `aarohkandy@gmail.com`,
+starts paused, requires row approval, and keeps working when this computer is
+offline.
+
 Install the local Windows checker once:
 
 ```powershell
 npm.cmd run schedule:install
 ```
 
-The installed task runs through `wscript.exe` and
-`scripts/run-due-jobs-hidden.vbs`, and the task itself is registered hidden, so
-the roughly twice-per-minute check should stay hidden and should not steal focus.
+Relay installs a hidden one-shot task for the exact next pending job and a
+hidden once-per-minute heartbeat as backup. Both run through `wscript.exe` and
+`scripts/run-due-jobs-hidden.vbs`, so checks should stay hidden and should not
+steal focus. The tasks also use `WakeToRun=True`, so Windows may wake for the
+checker when wake timers are enabled, and the heartbeat runs once at Windows
+logon for reboot/dead-battery recovery. If due jobs exist but Gmail SMTP is not
+reachable yet after wake, the checker leaves them pending and tries again on the
+next pass.
 
 Schedule an approved campaign:
 
@@ -223,6 +258,12 @@ List scheduled jobs:
 
 ```powershell
 npm.cmd run campaign:schedule-list
+```
+
+Check scheduler health:
+
+```powershell
+npm.cmd run schedule:health
 ```
 
 For the safer professor cadence, preview a randomized multi-day plan first:
@@ -242,8 +283,23 @@ gaps, and an 8 AM to 5 PM local sending window.
 Preview and save use the same randomized times when the command arguments match.
 Pass `--seed <text>` to choose or change the random plan.
 The schedule commands run the same preflight duplicate checks before saving jobs.
+Every schedule, cancel, and due-job run refreshes the exact next-run task from
+the current queue.
 If the computer misses scheduled one-email jobs by more than a few minutes,
-Relay fails those jobs instead of catching up in a burst.
+Relay rolls the pending queue forward into the next safe weekday sending window
+while preserving planned gaps. Missed jobs are delayed instead of burned or
+caught up in a burst.
+
+For the large professor list, use the smart ramp command:
+
+```powershell
+npm.cmd run campaign:schedule-smart-plan -- --campaign mit-professor-outreach --count 1220 --start-date 2026-05-25 --preview
+npm.cmd run campaign:schedule-smart-plan -- --campaign mit-professor-outreach --count 1220 --start-date 2026-05-25
+```
+
+It schedules one one-email job per recipient, skips weekends and common US
+holidays, ramps daily volume, adds seconds jitter, avoids neat timestamp marks,
+and uses the same hidden Windows checker.
 
 Cancel a pending job:
 

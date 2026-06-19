@@ -1,20 +1,22 @@
-import { appendFile, mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import { appendFile, copyFile, mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 
 import { campaignPaths, campaignRoot, globalLedgerPaths } from "./paths.js";
-import { parseCsv, parseFailedCsv, parseSentCsv, stripBom, toCsvLine } from "./csv.js";
+import { parseCsv, parseDraftCsv, parseFailedCsv, parseSentCsv, stripBom, toCsvLine } from "./csv.js";
 import { nowIso } from "./time.js";
 import type {
   Campaign,
   CampaignConfig,
   CampaignState,
   FailedRecord,
+  DraftRecord,
   GlobalSendRecord,
   SendRecord,
 } from "./types.js";
 
 const SENT_HEADER = "row_id,row_number,email,sent_at,message_id,subject\n";
 const FAILED_HEADER = "row_id,row_number,email,failed_at,error\n";
+const DRAFTS_HEADER = "row_id,row_number,email,drafted_at,draft_id,subject\n";
 const GLOBAL_SENT_HEADER = "email\tsent_at\tcampaign\trow_id\trow_number\tmessage_id\tsubject\n";
 
 export function slugify(value: string) {
@@ -79,6 +81,7 @@ export async function createCampaign(name: string, cwd = process.cwd()) {
   await writeFile(paths.events, "", "utf8");
   await writeFile(paths.sent, SENT_HEADER, "utf8");
   await writeFile(paths.failed, FAILED_HEADER, "utf8");
+  await writeFile(paths.drafts, DRAFTS_HEADER, "utf8");
 
   await appendEvent(slug, { type: "campaign_created", name }, cwd);
 
@@ -123,6 +126,21 @@ export async function readFailed(slug: string, cwd = process.cwd()) {
   return parseFailedCsv(await readFile(campaignPaths(slug, cwd).failed, "utf8"));
 }
 
+export async function readDrafts(slug: string, cwd = process.cwd()) {
+  const paths = campaignPaths(slug, cwd);
+  await ensureTextFile(paths.drafts, DRAFTS_HEADER);
+  return parseDraftCsv(await readFile(paths.drafts, "utf8"));
+}
+
+export async function resetDrafts(slug: string, cwd = process.cwd()) {
+  const paths = campaignPaths(slug, cwd);
+  await ensureTextFile(paths.drafts, DRAFTS_HEADER);
+  const backup = `${paths.drafts}.deleted-${nowIso().replace(/[:.]/g, "-")}`;
+  await copyFile(paths.drafts, backup);
+  await writeFile(paths.drafts, DRAFTS_HEADER, "utf8");
+  return backup;
+}
+
 export async function readGlobalSent(cwd = process.cwd()) {
   const paths = globalLedgerPaths(cwd);
   await ensureTextFile(paths.sentEmails, GLOBAL_SENT_HEADER);
@@ -149,6 +167,23 @@ export async function appendFailed(slug: string, record: FailedRecord, cwd = pro
   await appendFile(
     campaignPaths(slug, cwd).failed,
     `${toCsvLine([record.rowId, record.rowNumber, record.email, record.at, record.error])}\n`,
+    "utf8",
+  );
+}
+
+export async function appendDraft(slug: string, record: DraftRecord, cwd = process.cwd()) {
+  const paths = campaignPaths(slug, cwd);
+  await ensureTextFile(paths.drafts, DRAFTS_HEADER);
+  await appendFile(
+    paths.drafts,
+    `${toCsvLine([
+      record.rowId,
+      record.rowNumber,
+      record.email,
+      record.at,
+      record.draftId,
+      record.subject,
+    ])}\n`,
     "utf8",
   );
 }

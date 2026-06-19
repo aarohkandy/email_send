@@ -19,6 +19,18 @@ export type BuildSendingPlanInput = {
   windowStart: string;
   windowEnd: string;
   skipWeekends?: boolean;
+  skipUsHolidays?: boolean;
+  spreadEvenly?: boolean;
+  now?: Date;
+  random?: () => number;
+  seed?: string;
+};
+
+export type BuildSmartSendingPlanInput = {
+  totalCount: number;
+  startDate: string;
+  skipWeekends?: boolean;
+  skipUsHolidays?: boolean;
   now?: Date;
   random?: () => number;
   seed?: string;
@@ -53,7 +65,10 @@ export function buildSendingPlan(input: BuildSendingPlanInput) {
   let date = parseLocalDate(input.startDate);
 
   for (let batchIndex = 0; batchIndex < batchCounts.length; batchIndex += 1) {
-    while (input.skipWeekends !== false && isWeekend(date)) {
+    while (
+      (input.skipWeekends !== false && isWeekend(date)) ||
+      (input.skipUsHolidays === true && isCommonUsHoliday(date))
+    ) {
       date = addDays(date, 1);
     }
 
@@ -65,6 +80,8 @@ export function buildSendingPlan(input: BuildSendingPlanInput) {
       maxGapMs,
       windowStart,
       windowEnd,
+      spreadEvenly: input.spreadEvenly === true,
+      now,
       random,
     });
 
@@ -75,6 +92,52 @@ export function buildSendingPlan(input: BuildSendingPlanInput) {
     }
 
     planned.push(...batch);
+    date = addDays(date, 1);
+  }
+
+  return planned;
+}
+
+export function buildSmartSendingPlan(input: BuildSmartSendingPlanInput) {
+  const now = input.now ?? new Date();
+  const random = input.random ?? createSeededRandom(input.seed ?? "relay-smart-plan-seed");
+  const planned: PlannedSend[] = [];
+  let remaining = input.totalCount;
+  let dayIndex = 0;
+  let date = parseLocalDate(input.startDate);
+
+  if (!Number.isInteger(input.totalCount) || input.totalCount <= 0) {
+    throw new Error("--count must be a positive integer.");
+  }
+
+  while (remaining > 0) {
+    while (
+      (input.skipWeekends !== false && isWeekend(date)) ||
+      (input.skipUsHolidays !== false && isCommonUsHoliday(date))
+    ) {
+      date = addDays(date, 1);
+    }
+
+    let count = Math.min(remaining, smartDailyVolume(dayIndex, random));
+    const leftover = remaining - count;
+    if (leftover > 0 && leftover < 14 && count + leftover <= 40) {
+      count += leftover;
+    }
+    const sends = buildSmartDayTimes({
+      batchNumber: dayIndex + 1,
+      count,
+      date,
+      random,
+    });
+
+    if (sends.some((send) => send.runAt.getTime() <= now.getTime())) {
+      date = addDays(date, 1);
+      continue;
+    }
+
+    planned.push(...sends);
+    remaining -= count;
+    dayIndex += 1;
     date = addDays(date, 1);
   }
 
@@ -132,8 +195,14 @@ function buildBatchTimes(input: {
   maxGapMs: number;
   windowStart: Clock;
   windowEnd: Clock;
+  spreadEvenly: boolean;
+  now: Date;
   random: () => number;
 }) {
+  if (input.spreadEvenly) {
+    return buildSpreadBatchTimes(input);
+  }
+
   const start = atClock(input.date, input.windowStart);
   const end = atClock(input.date, input.windowEnd);
   const latestStart = end.getTime() - (input.count - 1) * input.maxGapMs;
@@ -155,6 +224,85 @@ function buildBatchTimes(input: {
     if (index < input.count - 1) {
       runAt = new Date(runAt.getTime() + randomInt(input.minGapMs, input.maxGapMs, input.random));
     }
+  }
+
+  return sends;
+}
+
+function buildSmartDayTimes(input: {
+  batchNumber: number;
+  count: number;
+  date: Date;
+  random: () => number;
+}) {
+  const volume = input.count;
+  const startMinute = 9 * 60 + 10 + randomInt(0, volume <= 20 ? 35 : 20, input.random);
+  const endMinute = 15 * 60 + 40 - randomInt(0, 20, input.random);
+  const start = atMinuteOfDay(input.date, startMinute, randomHumanSecond(input.random));
+  const end = atMinuteOfDay(input.date, endMinute, randomHumanSecond(input.random));
+  const sends: PlannedSend[] = [];
+
+  for (let index = 0; index < volume; index += 1) {
+    const runAt = unniceTime(jitteredSlotTime(start, end, index, volume, input.random), input.random);
+    sends.push({
+      batchNumber: input.batchNumber,
+      sendNumber: index + 1,
+      runAt,
+    });
+  }
+
+  return sends;
+}
+
+function buildSpreadBatchTimes(input: {
+  batchNumber: number;
+  count: number;
+  date: Date;
+  windowStart: Clock;
+  windowEnd: Clock;
+  now: Date;
+  random: () => number;
+}) {
+  const windowStart = atClock(input.date, input.windowStart);
+  const windowEnd = atClock(input.date, input.windowEnd);
+  const end = new Date(windowEnd.getTime() - randomInt(90 * 1000, 4 * 60 * 1000, input.random));
+  let start = windowStart;
+
+  if (sameDate(input.date, input.now) && start.getTime() <= input.now.getTime()) {
+    start = new Date(input.now.getTime() + 8 * 60 * 1000);
+    start.setMilliseconds(0);
+  }
+
+  if (start.getTime() >= end.getTime()) {
+    throw new Error("It is too late in today's local send window to spread the batch.");
+  }
+
+  if (input.count === 1) {
+    return [{
+      batchNumber: input.batchNumber,
+      sendNumber: 1,
+      runAt: unniceTime(start, input.random),
+    }];
+  }
+
+  const slotMs = (end.getTime() - start.getTime()) / (input.count - 1);
+  const maxJitterMs = Math.min(6 * 60 * 1000, Math.floor(slotMs * 0.22));
+  const sends: PlannedSend[] = [];
+
+  for (let index = 0; index < input.count; index += 1) {
+    const jitterMs = index === 0 || index === input.count - 1
+      ? 0
+      : randomInt(-maxJitterMs, maxJitterMs, input.random);
+    const runAt = unniceTime(
+      new Date(start.getTime() + Math.round(index * slotMs + jitterMs)),
+      input.random,
+    );
+
+    sends.push({
+      batchNumber: input.batchNumber,
+      sendNumber: index + 1,
+      runAt,
+    });
   }
 
   return sends;
@@ -210,8 +358,93 @@ function atClock(date: Date, clock: Clock) {
   return new Date(date.getFullYear(), date.getMonth(), date.getDate(), clock.hour, clock.minute, 0, 0);
 }
 
+function atMinuteOfDay(date: Date, minuteOfDay: number, second: number) {
+  return new Date(
+    date.getFullYear(),
+    date.getMonth(),
+    date.getDate(),
+    Math.floor(minuteOfDay / 60),
+    minuteOfDay % 60,
+    second,
+    0,
+  );
+}
+
+function jitteredSlotTime(
+  start: Date,
+  end: Date,
+  index: number,
+  count: number,
+  random: () => number,
+) {
+  if (count === 1) {
+    return start;
+  }
+
+  const slotMs = (end.getTime() - start.getTime()) / (count - 1);
+  const maxJitterMs = Math.min(90 * 1000, Math.floor(slotMs * 0.12));
+  const jitterMs =
+    index === 0 || index === count - 1
+      ? 0
+      : randomInt(-maxJitterMs, maxJitterMs, random);
+  return new Date(start.getTime() + Math.round(index * slotMs + jitterMs));
+}
+
 function isWeekend(date: Date) {
   return date.getDay() === 0 || date.getDay() === 6;
+}
+
+function isCommonUsHoliday(date: Date) {
+  const month = date.getMonth();
+  const day = date.getDate();
+  const weekday = date.getDay();
+
+  if (
+    isObservedFixedHoliday(date, 0, 1) ||
+    isObservedFixedHoliday(date, 5, 19) ||
+    isObservedFixedHoliday(date, 6, 4) ||
+    isObservedFixedHoliday(date, 11, 25)
+  ) {
+    return true;
+  }
+  // Memorial Day: last Monday in May.
+  if (month === 4 && weekday === 1 && day + 7 > 31) {
+    return true;
+  }
+  // Labor Day: first Monday in September.
+  if (month === 8 && weekday === 1 && day <= 7) {
+    return true;
+  }
+  // Thanksgiving: fourth Thursday in November.
+  if (month === 10 && weekday === 4 && day >= 22 && day <= 28) {
+    return true;
+  }
+  return false;
+}
+
+function isObservedFixedHoliday(date: Date, month: number, day: number) {
+  if (date.getMonth() === month && date.getDate() === day) {
+    return true;
+  }
+
+  const holiday = new Date(date.getFullYear(), month, day, 0, 0, 0, 0);
+  if (holiday.getDay() === 6) {
+    const observedFriday = new Date(date.getFullYear(), month, day - 1, 0, 0, 0, 0);
+    return sameDate(date, observedFriday);
+  }
+  if (holiday.getDay() === 0) {
+    const observedMonday = new Date(date.getFullYear(), month, day + 1, 0, 0, 0, 0);
+    return sameDate(date, observedMonday);
+  }
+  return false;
+}
+
+function sameDate(left: Date, right: Date) {
+  return (
+    left.getFullYear() === right.getFullYear() &&
+    left.getMonth() === right.getMonth() &&
+    left.getDate() === right.getDate()
+  );
 }
 
 function addDays(date: Date, days: number) {
@@ -220,4 +453,41 @@ function addDays(date: Date, days: number) {
 
 function randomInt(min: number, max: number, random: () => number) {
   return Math.floor(random() * (max - min + 1)) + min;
+}
+
+function smartDailyVolume(dayIndex: number, random: () => number) {
+  const ramp: Array<[number, number]> = [
+    [14, 16],
+    [18, 21],
+    [23, 26],
+    [28, 31],
+    [27, 32],
+    [32, 36],
+    [33, 37],
+  ];
+  const [min, max] = ramp[dayIndex] ?? [34, 40];
+  return randomInt(min, max, random);
+}
+
+function randomHumanSecond(random: () => number) {
+  const seconds = [
+    1, 2, 3, 4, 6, 7, 8, 9, 11, 12, 13, 14, 16, 17, 18, 19, 21, 22, 23, 24, 26,
+    27, 29, 31, 32, 33, 34, 36, 37, 38, 39, 41, 42, 43, 44, 46, 47, 48, 49, 51,
+    52, 53, 54, 56, 57, 58, 59,
+  ];
+  return seconds[randomInt(0, seconds.length - 1, random)];
+}
+
+function unniceTime(date: Date, random: () => number) {
+  const next = new Date(date);
+  next.setMilliseconds(0);
+
+  if (next.getMinutes() % 5 === 0) {
+    next.setMinutes(next.getMinutes() + 1);
+  }
+  if (next.getSeconds() % 5 === 0 || next.getSeconds() === 28 || next.getSeconds() === 30) {
+    next.setSeconds(randomHumanSecond(random));
+  }
+
+  return next;
 }
