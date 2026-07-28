@@ -202,11 +202,17 @@ async function commandTest(flags: Record<string, string | boolean>) {
     attachments: campaign.config.attachments,
   });
   const fingerprint = fingerprintCampaign(campaign);
+  // A test only invalidates an existing approval when the campaign content has
+  // actually changed since it was approved. Re-testing unchanged, already-approved
+  // content (e.g. an autonomous scheduled practice test) must not un-approve an
+  // actively-sending campaign.
+  const keepApproval =
+    campaign.state.approved && campaign.state.approvedFingerprint === fingerprint;
   const state = {
     ...campaign.state,
-    approved: false,
-    approvedAt: null,
-    approvedFingerprint: null,
+    approved: keepApproval,
+    approvedAt: keepApproval ? campaign.state.approvedAt : null,
+    approvedFingerprint: keepApproval ? campaign.state.approvedFingerprint : null,
     lastTest: {
       at: nowIso(),
       row: row.rowNumber,

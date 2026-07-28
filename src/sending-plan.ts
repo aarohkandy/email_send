@@ -274,6 +274,16 @@ function buildSpreadBatchTimes(input: {
   }
 
   if (start.getTime() >= end.getTime()) {
+    if (sameDate(input.date, input.now)) {
+      // Too late to spread within today's window. Return a past-dated placeholder
+      // so buildSendingPlan rolls this batch to the next eligible day (matching the
+      // non-spread path) instead of throwing and aborting the whole plan.
+      return [{
+        batchNumber: input.batchNumber,
+        sendNumber: 1,
+        runAt: input.now,
+      }];
+    }
     throw new Error("It is too late in today's local send window to spread the batch.");
   }
 
